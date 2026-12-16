@@ -2,17 +2,17 @@
 
 # win32zig
 
-Generator that turns Microsoft Win32 metadata (`Windows.Win32.winmd`) into standalone, per-namespace Zig bindings. The generated library lives in a sibling `win32/` project.
+Generator that turns Microsoft Win32 metadata (`Windows.Win32.winmd`) into per-namespace Zig bindings. It only generates code; distribution is a separate repository (`win32`) hosting a snapshot for one metadata + Zig combination.
 
 ## Use
 
 ```powershell
-python tools/fetch_metadata.py                    # download pinned metadata and winmd-zig
-zig build -Doptimize=ReleaseFast run -- metadata/Windows.Win32.winmd --out ../win32 --version 71.0.45-preview
-python tools/run_tests.py                         # compile check + ABI + runtime smoke
-python tools/update_metadata.py --check           # check for newer win32metadata
+python tools/fetch_metadata.py
+zig build -Doptimize=ReleaseFast run -- metadata/Windows.Win32.winmd --out zig-out/win32 --version 71.0.45-preview
+python tools/run_tests.py --determinism           # self-contained: generates locally, no dist repo
+python tools/update_metadata.py --check
 ```
 
-Version locks: `metadata.lock.json`, `zig-version.txt`. CI: `.github/workflows/ci.yml`.
+Version locks: `metadata.lock.json`, `zig-version.txt`. CI (`.github/workflows/ci.yml`) is self-contained.
 
-Repository rules: ISC license; one-line SPDX header in every source file; bilingual READMEs; GPG-signed commits through `/git-repo-manager`; push only via git SSH.
+Rules: ISC license; one-line SPDX header per source file; bilingual READMEs; GPG-signed commits via `/git-repo-manager`; push only via git SSH.
