@@ -66,7 +66,7 @@ zig build test                         # = python tools/run_tests.py --quick
 - `test/runtime_test.zig` — 本机 x86_64 真跑 GetCurrentProcessId/GetTickCount64/SetLastError/CreateFileA/GetSystemInfo/MultiByteToWideChar/GUID；
 - `--determinism` — 两次生成 348 个文件逐字节一致。
 
-**CI 模板**：`ci/github-actions.yml`（push/PR 全量验证 + 每周检查新 win32metadata）。它当前不在 `.github/workflows/` 下，因为推送用的 gh OAuth token 没有 `workflow` scope；给 token 加上该 scope（`gh auth refresh -h github.com -s workflow`）后，把文件复制到 `.github/workflows/ci.yml` 并提交即可启用。模板假设库仓库与生成器同 owner、名为 `win32` 且 checkout 在同级目录。
+**GitHub Actions CI**：`.github/workflows/ci.yml`（push/PR 全量验证 + 每周检查新 win32metadata）。模板假设库仓库与生成器同 owner、名为 `win32` 且 checkout 在同级目录。
 
 （`@cImport` 在 Zig 0.17.1 已移除，所以 ABI 对照走 `zig cc` + 双程序输出比较。）
 
