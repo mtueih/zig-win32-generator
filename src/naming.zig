@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: ISC
 const std = @import("std");
 
 /// Zig keywords + primitive type names that must be escaped when used as identifiers.

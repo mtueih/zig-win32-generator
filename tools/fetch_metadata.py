@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: ISC
 """Fetch the pinned Win32 metadata (winmd) and the pinned winmd-zig dependency.
 
 Usage: python tools/fetch_metadata.py [--force]

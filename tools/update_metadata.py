@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: ISC
 """Bump metadata.lock.json to the latest Microsoft.Windows.SDK.Win32Metadata release.
 
 Usage:

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: ISC
 const std = @import("std");
 
 pub const RedirectKind = enum { native, string_u8, string_u16 };

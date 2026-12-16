@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: ISC
 const std = @import("std");
 const md = @import("md.zig");
 const sig = @import("sig.zig");

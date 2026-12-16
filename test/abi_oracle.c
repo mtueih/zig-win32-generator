@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: ISC */
 // ABI oracle: compiled with `zig cc -target x86_64-windows-gnu` against the mingw
 // Windows SDK headers; prints the reference layout. tools/abi_check.py compares this
 // output with the generated bindings' layout (test/abi_dump.zig).

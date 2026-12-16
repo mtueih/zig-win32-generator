@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: ISC
 """ABI cross-check: C oracle (Windows SDK headers) vs generated Zig bindings.
 
 - compiles test/abi_oracle.c with `zig cc -target x86_64-windows-gnu`

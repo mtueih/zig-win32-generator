@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: ISC
 // Windows x86_64 runtime smoke test for the generated bindings.
 // Run from the bindings directory (see tools/run_tests.py).
 const std = @import("std");

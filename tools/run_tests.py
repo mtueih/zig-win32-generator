@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: ISC
 """Run the win32zig verification suite (from the win32zig project root).
 
 Usage:
@@ -38,7 +39,7 @@ def compare_dirs(a, b):
     fb = {}
     for base, out in ((a, fa), (b, fb)):
         for dp, _, ns in os.walk(base):
-            if any(part in (".zig-cache", "zig-out") for part in dp.split(os.sep)):
+            if any(part in (".zig-cache", "zig-out", ".git") for part in dp.split(os.sep)):
                 continue
             for n in ns:
                 p = os.path.join(dp, n)

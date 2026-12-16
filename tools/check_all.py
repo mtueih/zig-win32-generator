@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: ISC
 """Compile-check every generated namespace module (semantic analysis only, no link).
 
 Each namespace file imports sibling/parent modules, which Zig only allows inside the

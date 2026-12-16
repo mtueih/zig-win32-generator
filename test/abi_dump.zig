@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: ISC
 // Generated-bindings side of the ABI check. tools/abi_check.py compares its output with
 // the C oracle (test/abi_oracle.c). Run from the bindings directory.
 const std = @import("std");

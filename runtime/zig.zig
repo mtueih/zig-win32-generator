@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: ISC
 //! Runtime helpers for the generated Win32 Zig bindings.
 //!
 //! Hand-maintained (not generated): typed constants for HRESULT/COLORREF and a GUID
