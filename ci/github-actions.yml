@@ -1,0 +1,50 @@
+name: ci
+
+# Generator repo CI. Assumes the generated library repo is named `win32` under the
+# same owner and checked out next to this repo (../win32). Adjust `repository:` if not.
+on:
+  push:
+  pull_request:
+  schedule:
+    - cron: "0 6 * * 1" # weekly: notice when a newer win32metadata is published
+
+jobs:
+  verify:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: win32zig
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ github.repository_owner }}/win32
+          path: win32
+      - name: Read pinned Zig version
+        id: zv
+        shell: pwsh
+        run: |
+          $v = (Get-Content win32zig/zig-version.txt).Trim()
+          "version=$v" >> $env:GITHUB_OUTPUT
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: ${{ steps.zv.outputs.version }}
+      - name: Fetch pinned metadata
+        working-directory: win32zig
+        run: python tools/fetch_metadata.py
+      - name: Full verification (generation determinism + compile check + ABI + runtime)
+        working-directory: win32zig
+        run: python tools/run_tests.py --determinism
+
+  metadata-freshness:
+    if: github.event_name == 'schedule'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: win32zig
+      - name: Check for a newer win32metadata
+        working-directory: win32zig
+        shell: pwsh
+        run: |
+          python tools/update_metadata.py --check
+          if ($LASTEXITCODE -eq 2) { Write-Error "newer win32metadata available: run python tools/update_metadata.py"; exit 2 }

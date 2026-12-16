@@ -1,0 +1,14 @@
+.{
+    .name = .win32,
+    .fingerprint = 0xf0b1c2d3e4a55667,
+    .version = "__VERSION__",
+    .minimum_zig_version = "__ZIG_VERSION__",
+    .paths = .{
+        "build.zig",
+        "build.zig.zon",
+        "README.md",
+        "LICENSE",
+        "win32.zig",
+        "win32",
+    },
+}
