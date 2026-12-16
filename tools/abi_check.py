@@ -12,7 +12,7 @@ import subprocess
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-BINDINGS = os.path.join(os.path.dirname(ROOT), "win32")
+BINDINGS = os.path.join(ROOT, "zig-out", "win32")
 ZIG = os.environ.get("ZIG", "zig")
 env = dict(os.environ)
 env.setdefault("ZIG_GLOBAL_CACHE_DIR", os.path.join(os.path.dirname(ROOT), ".zig-global"))

@@ -18,7 +18,7 @@ import subprocess
 import sys
 import time
 
-bindings_arg = sys.argv[1] if len(sys.argv) > 1 else os.path.join("..", "win32")
+bindings_arg = sys.argv[1] if len(sys.argv) > 1 else os.path.join("zig-out", "win32")
 jobs = int(sys.argv[2]) if len(sys.argv) > 2 else max(2, (os.cpu_count() or 4) // 2)
 root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 bindings = os.path.abspath(os.path.join(root, bindings_arg)) if not os.path.isabs(bindings_arg) else bindings_arg

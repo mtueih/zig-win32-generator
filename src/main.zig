@@ -22,11 +22,11 @@ pub fn main(init: std.process.Init.Minimal) !void {
     _ = it.skip();
     const winmd_path = it.next() orelse {
         std.debug.print("usage: win32zig <winmd-path> [--out <dir>] [--version <metadata-version>] [--find <TypeName>]\n" ++
-            "  default --out is ../win32 (the sibling win32 library project)\n", .{});
+            "  default --out is zig-out/win32 (generator-local output)\n", .{});
         std.process.exit(1);
     };
 
-    var out_dir: []const u8 = "../win32";
+    var out_dir: []const u8 = "zig-out/win32";
     var version: []const u8 = "71.0.45-preview";
     var find_name: ?[]const u8 = null;
     while (it.next()) |arg| {

@@ -13,7 +13,7 @@ import subprocess
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-BINDINGS = os.path.join(os.path.dirname(ROOT), "win32")
+BINDINGS = os.path.join(ROOT, "zig-out", "win32")
 ZIG = os.environ.get("ZIG", "zig")
 env = dict(os.environ)
 env.setdefault("ZIG_GLOBAL_CACHE_DIR", os.path.join(os.path.dirname(ROOT), ".zig-global"))
@@ -39,7 +39,7 @@ def compare_dirs(a, b):
     fb = {}
     for base, out in ((a, fa), (b, fb)):
         for dp, _, ns in os.walk(base):
-            if any(part in (".zig-cache", "zig-out", ".git") for part in dp.split(os.sep)):
+            if any(part in (".zig-cache", ".git") for part in dp.split(os.sep)):
                 continue
             for n in ns:
                 p = os.path.join(dp, n)
@@ -57,6 +57,7 @@ def compare_dirs(a, b):
 
 def main():
     quick = "--quick" in sys.argv
+    generate(BINDINGS)  # self-contained: generator always produces its own output
     if "--determinism" in sys.argv:
         other = os.path.join(ROOT, "_regen")
         generate(other)
