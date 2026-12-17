@@ -21,12 +21,12 @@ pub const Context = struct {
         };
         var e1: winmd.MetadataError = undefined;
         const meta_off = winmd.locateMetadata(&e1, content) catch {
-            std.debug.print("win32zig: locateMetadata failed: {f}\n", .{e1});
+            std.debug.print("win32zig: locateMetadata failed: {s}\n", .{@errorName(e1)});
             return error.BadWinmd;
         };
         var e2: winmd.MetadataError = undefined;
         const streams = winmd.parseStreams(&e2, content, meta_off) catch {
-            std.debug.print("win32zig: parseStreams failed: {f}\n", .{e2});
+            std.debug.print("win32zig: parseStreams failed: {s}\n", .{@errorName(e2)});
             return error.BadWinmd;
         };
         const ts = streams.tables orelse {
@@ -35,7 +35,7 @@ pub const Context = struct {
         };
         var e3: winmd.MetadataError = undefined;
         const tables = winmd.parseTables(&e3, content, meta_off + ts.offset) catch {
-            std.debug.print("win32zig: parseTables failed: {f}\n", .{e3});
+            std.debug.print("win32zig: parseTables failed: {s}\n", .{@errorName(e3)});
             return error.BadWinmd;
         };
         const strings: ?[]const u8 = if (streams.strings) |s| content[@intCast(meta_off + s.offset)..][0..s.size] else null;

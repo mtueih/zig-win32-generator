@@ -12,7 +12,5 @@
       "name": "Microsoft.Direct3D.D3D12.winmd",
       "sha256": "bca2f7053543c734ca5df9c4242c1508f5d1173fbe502f4fcc1f03e6de095176"
     }
-  ],
-  "winmd_zig_commit": "5d81477445de455d7e9ae2abf47c74c4c01be932",
-  "winmd_zig_url": "https://github.com/marler8997/winmd-zig/archive/5d81477445de455d7e9ae2abf47c74c4c01be932.zip"
+  ]
 }

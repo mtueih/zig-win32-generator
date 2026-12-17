@@ -16,9 +16,9 @@ pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
 
-    // Build-time dependency: winmd-zig (pinned snapshot under tools/winmd-zig).
+    // In-house ECMA-335 reader; no third-party parser dependency.
     const winmd_mod = b.addModule("winmd", .{
-        .root_source_file = b.path("tools/winmd-zig/src/winmd.zig"),
+        .root_source_file = b.path("src/winmd.zig"),
     });
 
     const exe = b.addExecutable(.{

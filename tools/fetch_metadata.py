@@ -1,13 +1,12 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: ISC
-"""Fetch the pinned Win32 metadata assemblies and the pinned winmd-zig dependency.
+"""Fetch the pinned Win32 metadata assemblies.
 
 Usage: python tools/fetch_metadata.py [--force]
 
 Reads metadata.lock.json, downloads the NuGet package, verifies SHA-256 hashes,
 and extracts every listed winmd (Windows.Win32.winmd and the D3D12 assembly)
-into metadata/. Also extracts the pinned winmd-zig snapshot into
-tools/winmd-zig/ when missing.
+into metadata/.
 """
 import hashlib
 import io
@@ -60,24 +59,6 @@ def main():
             print(f"extracted {winmd_path} ({len(winmd)} bytes)")
     else:
         print("already present: " + ", ".join(s["name"] for s in specs))
-
-    dest = os.path.join(ROOT, "tools", "winmd-zig")
-    if force or not os.path.isdir(dest):
-        data = fetch(lock["winmd_zig_url"])
-        z = zipfile.ZipFile(io.BytesIO(data))
-        names = z.namelist()
-        prefix = names[0].split("/")[0]
-        for n in names:
-            if n.endswith("/"):
-                continue
-            out = os.path.join(dest, *n[len(prefix) + 1:].split("/"))
-            os.makedirs(os.path.dirname(out), exist_ok=True)
-            with open(out, "wb") as f:
-                f.write(z.read(n))
-        print(f"extracted winmd-zig @ {lock['winmd_zig_commit']} into {dest}")
-    else:
-        print(f"already present: {dest}")
-
 
 if __name__ == "__main__":
     main()

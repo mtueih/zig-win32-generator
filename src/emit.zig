@@ -920,8 +920,7 @@ fn renderConstantLine(r: *zigtype.Renderer, db: *lower.Db, fi: u32, field_sig_t:
     return null;
 }
 
-/// ECMA-335 string constants are UTF-16LE; render them as a Zig UTF-8 string literal
-/// (same choice as the community zigwin32 bindings).
+/// ECMA-335 string constants are UTF-16LE; render them as a Zig UTF-8 string literal.
 fn wideBlobToZigString(arena: std.mem.Allocator, blob: []const u8) []const u8 {
     var utf8: std.ArrayList(u8) = .empty;
     var i: usize = 0;
