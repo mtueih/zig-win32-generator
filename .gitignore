@@ -5,3 +5,4 @@ tools/winmd-zig/
 _regen/
 .abi-*/
 *.pdb
+__pycache__/
