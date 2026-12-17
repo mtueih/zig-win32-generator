@@ -2,17 +2,30 @@
 
 # win32zig
 
-Generator that turns Microsoft Win32 metadata (`Windows.Win32.winmd`) into per-namespace Zig bindings. It only generates code; distribution is a separate repository (`win32`) hosting a snapshot for one metadata + Zig combination.
+Generator that turns Microsoft Win32 metadata (`Windows.Win32.winmd` plus `Microsoft.Direct3D.D3D12.winmd`) into per-namespace Zig bindings. It only generates code; distribution is a separate repository (`win32`) hosting the generated snapshot.
 
 ## Use
 
 ```powershell
 python tools/fetch_metadata.py
-zig build -Doptimize=ReleaseFast run -- metadata/Windows.Win32.winmd --out zig-out/win32 --version 71.0.45-preview
+zig build -Doptimize=ReleaseFast run -- metadata/Windows.Win32.winmd metadata/Microsoft.Direct3D.D3D12.winmd --out zig-out/win32 --version 71.0.45-preview
 python tools/run_tests.py --determinism           # self-contained: generates locally, no dist repo
 python tools/update_metadata.py --check
 ```
 
 Version locks: `metadata.lock.json`, `zig-version.txt`. CI (`.github/workflows/ci.yml`) is self-contained.
+
+## Versioning
+
+- Both `win32zig` and the distribution repository `win32` track the latest stable Zig release (pinned in `zig-version.txt`). No per-Zig-version snapshots are maintained.
+- `metadata.lock.json` pins the Win32 metadata version; generated output records it in `GENERATION_REPORT.txt`.
+
+## Naming and metadata fidelity
+
+API names come verbatim from the Win32 metadata assemblies (`Windows.Win32.winmd` plus `Microsoft.Direct3D.D3D12.winmd`): namespaces, type names, fields, constants and function names are preserved. Only Zig keyword escaping (`@"..."`) and a small documented set of collision suffixes are applied. We do not follow marlersoft/zigwin32 renames.
+
+## Verification
+
+`run_tests.py` generates into the git-ignored `zig-out/win32` directory, then compiles all 342 namespace modules for `x86-windows-gnu`, `x86_64-windows-gnu` and `aarch64-windows-gnu`. ABI layout facts are checked against the Windows SDK C headers with compile-time static assertions on all three targets. Architecture constraints are inherited from the metadata and propagated through referenced types.
 
 Rules: ISC license; one-line SPDX header per source file; bilingual READMEs; GPG-signed commits via `/git-repo-manager`; push only via git SSH.

@@ -2,17 +2,30 @@
 
 # win32zig
 
-把 Microsoft Win32 元数据（`Windows.Win32.winmd`）生成按命名空间切分的 Zig 绑定。本项目只负责生成；分发由独立的 `win32` 仓库承担，它托管某个 metadata + Zig 版本组合的快照。
+把 Microsoft Win32 元数据（`Windows.Win32.winmd` 与 `Microsoft.Direct3D.D3D12.winmd`）生成按命名空间切分的 Zig 绑定。本项目只负责生成；分发由独立的 `win32` 仓库承担，它托管生成的快照。
 
 ## 使用
 
 ```powershell
 python tools/fetch_metadata.py
-zig build -Doptimize=ReleaseFast run -- metadata/Windows.Win32.winmd --out zig-out/win32 --version 71.0.45-preview
+zig build -Doptimize=ReleaseFast run -- metadata/Windows.Win32.winmd metadata/Microsoft.Direct3D.D3D12.winmd --out zig-out/win32 --version 71.0.45-preview
 python tools/run_tests.py --determinism           # 自包含：只生成本地输出，不依赖分发仓库
 python tools/update_metadata.py --check
 ```
 
 版本锁定：`metadata.lock.json`、`zig-version.txt`。CI（`.github/workflows/ci.yml`）同样自包含。
+
+## 版本策略
+
+- `win32zig` 与分发仓库 `win32` 都只跟随最新稳定版 Zig（锁定在 `zig-version.txt`），不再维护按 Zig 版本切分的快照。
+- `metadata.lock.json` 锁定 Win32 元数据版本，生成产物在 `GENERATION_REPORT.txt` 中记录该版本。
+
+## 命名与元数据忠实度
+
+API 名称直接取自 Win32 元数据程序集（`Windows.Win32.winmd` 与 `Microsoft.Direct3D.D3D12.winmd`）：命名空间、类型名、字段、常量与函数名均保持原样，仅做 Zig 关键字转义（`@"..."`）与少量已记录的冲突后缀处理。不采用 marlersoft/zigwin32 的重命名风格。
+
+## 验证
+
+`run_tests.py` 先在被 `.gitignore` 忽略的 `zig-out/win32` 目录生成产物，再对全部 342 个命名空间模块分别以 `x86-windows-gnu`、`x86_64-windows-gnu`、`aarch64-windows-gnu` 三个目标做编译检查。ABI 布局事实通过编译期静态断言与 Windows SDK C 头文件在三个目标上逐一比对。架构约束从元数据继承，并沿引用类型传播。
 
 规则：ISC 许可证；每个源码文件一行 SPDX 头；双语 README；通过 `/git-repo-manager` 创建 GPG 签名提交；仅用 git SSH 推送。
