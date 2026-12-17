@@ -1,7 +1,6 @@
 .zig-cache/
 zig-out/
 metadata/
-tools/winmd-zig/
 _regen/
 .abi-*/
 *.pdb
