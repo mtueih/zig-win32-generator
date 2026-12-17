@@ -2,7 +2,7 @@
 
 # win32zig
 
-Generator that turns Microsoft Win32 metadata (`Windows.Win32.winmd` plus `Microsoft.Direct3D.D3D12.winmd`) into per-namespace Zig bindings. It only generates code; distribution is a separate repository (`win32`) hosting the generated snapshot.
+Generator that turns Microsoft Win32 metadata (`Windows.Win32.winmd` plus `Microsoft.Direct3D.D3D12.winmd`) into per-namespace Zig bindings. ECMA-335 parsing is implemented in-house in `src/winmd.zig`; there is no third-party parser dependency. It only generates code; distribution is a separate repository (`win32`) hosting the generated snapshot.
 
 ## Use
 

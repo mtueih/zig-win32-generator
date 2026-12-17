@@ -2,7 +2,7 @@
 
 # win32zig
 
-把 Microsoft Win32 元数据（`Windows.Win32.winmd` 与 `Microsoft.Direct3D.D3D12.winmd`）生成按命名空间切分的 Zig 绑定。本项目只负责生成；分发由独立的 `win32` 仓库承担，它托管生成的快照。
+把 Microsoft Win32 元数据（`Windows.Win32.winmd` 与 `Microsoft.Direct3D.D3D12.winmd`）生成按命名空间切分的 Zig 绑定。ECMA-335 解析由 `src/winmd.zig` 自研实现，没有第三方解析器依赖。本项目只负责生成；分发由独立的 `win32` 仓库承担，它托管生成的快照。
 
 ## 使用
 
