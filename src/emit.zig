@@ -998,32 +998,10 @@ fn importLess(_: void, a: ImportEntry, b: ImportEntry) bool {
     return std.mem.lessThan(u8, a.name, b.name);
 }
 
-fn ensureDirPath(io: std.Io, path: []const u8) !void {
-    var cur: std.ArrayList(u8) = .empty;
-    var it = std.mem.splitScalar(u8, path, '/');
-    const first = it.next() orelse return;
-    if (first.len == 0) return;
-    try cur.appendSlice(std.heap.page_allocator, first);
-    while (it.next()) |seg| {
-        try cur.append(std.heap.page_allocator, '/');
-        try cur.appendSlice(std.heap.page_allocator, seg);
-        std.Io.Dir.cwd().createDir(io, cur.items, .default_dir) catch |err| switch (err) {
-            error.PathAlreadyExists => {},
-            else => return err,
-        };
-    }
-    std.heap.page_allocator.free(cur.items);
-}
-
 fn writeOut(arena: std.mem.Allocator, io: std.Io, out_dir: []const u8, rel_path: []const u8, data: []const u8) !void {
     const full = std.fmt.allocPrint(arena, "{s}/{s}", .{ out_dir, rel_path }) catch return error.OutOfMemory;
     if (std.mem.lastIndexOfScalar(u8, full, '/')) |slash| {
-        const dir = full[0..slash];
-        std.Io.Dir.cwd().createDir(io, out_dir, .default_dir) catch |err| switch (err) {
-            error.PathAlreadyExists => {},
-            else => return err,
-        };
-        try ensureDirPath(io, dir);
+        try std.Io.Dir.cwd().createDirPath(io, full[0..slash]);
     }
     try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = full, .data = data });
 }
