@@ -1,8 +1,8 @@
 <div align="right"><strong>English</strong> | <a href="README_zh.md">简体中文</a></div>
 
-# win32-zig-generator
+# zig-win32-generator
 
-Generator that turns Microsoft Win32 metadata (`Windows.Win32.winmd` plus `Microsoft.Direct3D.D3D12.winmd`) into per-namespace Zig bindings. ECMA-335 parsing is implemented in-house in `src/winmd.zig`; there is no third-party parser dependency. It only generates code; distribution is a separate repository (`win32-zig`) hosting the generated snapshot.
+Generator that turns Microsoft Win32 metadata (`Windows.Win32.winmd` plus `Microsoft.Direct3D.D3D12.winmd`) into per-namespace Zig bindings. ECMA-335 parsing is implemented in-house in `src/winmd.zig`; there is no third-party parser dependency. It only generates code; distribution is a separate repository (`zig-win32`) hosting the generated snapshot.
 
 ## Use
 
@@ -17,7 +17,7 @@ Version locks: `metadata.lock.json`, `zig-version.txt`. CI (`.github/workflows/c
 
 ## Versioning
 
-- Both `win32-zig-generator` and the distribution repository `win32-zig` track the latest stable Zig release (pinned in `zig-version.txt`). No per-Zig-version snapshots are maintained.
+- Both `zig-win32-generator` and the distribution repository `zig-win32` track the latest stable Zig release (pinned in `zig-version.txt`). No per-Zig-version snapshots are maintained.
 - `metadata.lock.json` pins the Win32 metadata version; generated output records it in `GENERATION_REPORT.txt`.
 
 ## Naming and metadata fidelity
