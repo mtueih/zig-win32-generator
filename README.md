@@ -7,18 +7,20 @@ Generator that turns Microsoft Win32 metadata (`Windows.Win32.winmd` plus `Micro
 ## Use
 
 ```powershell
-python tools/fetch_metadata.py
-zig build -Doptimize=ReleaseFast run -- metadata/Windows.Win32.winmd metadata/Microsoft.Direct3D.D3D12.winmd --out zig-out/win32 --version 71.0.45-preview
+python tools/win32metadata.py fetch
+$v = python tools/win32metadata.py version
+zig build -Doptimize=ReleaseFast run -- metadata/Windows.Win32.winmd metadata/Microsoft.Direct3D.D3D12.winmd --out zig-out/win32 --version $v
 python tools/run_tests.py --determinism           # self-contained: generates locally, no dist repo
-python tools/update_metadata.py --check
+python tools/win32metadata.py check
 ```
 
-Version locks: `metadata.lock.json`, `zig-version.txt`. CI (`.github/workflows/ci.yml`) is self-contained.
+Version pins: the Win32 metadata version and its nupkg SHA-256 live in `tools/win32metadata.py`; `zig-version.txt` pins Zig. CI (`.github/workflows/ci.yml`) is self-contained.
 
 ## Versioning
 
 - Both `zig-win32-generator` and the distribution repository `zig-win32` track the latest stable Zig release (pinned in `zig-version.txt`). No per-Zig-version snapshots are maintained.
-- `metadata.lock.json` pins the Win32 metadata version; generated output records it in `GENERATION_REPORT.txt`.
+- `tools/win32metadata.py` holds the pinned Win32 metadata version (a GitHub release tag without its `v` prefix) and the matching nupkg SHA-256. A newer release is adopted only after the generator verifies stably against it. Older metadata versions are not a support guarantee.
+- `GENERATION_REPORT.txt` records the metadata version used for a generated snapshot.
 
 ## Naming and metadata fidelity
 
