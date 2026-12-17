@@ -20,12 +20,7 @@ pub fn main(init: std.process.Init.Minimal) !void {
 
     var it = try init.args.iterateAllocator(arena);
     _ = it.skip();
-    const winmd_path = it.next() orelse {
-        std.debug.print("usage: win32zig <winmd-path> [--out <dir>] [--version <metadata-version>] [--find <TypeName>]\n" ++
-            "  default --out is zig-out/win32 (generator-local output)\n", .{});
-        std.process.exit(1);
-    };
-
+    var winmds: std.ArrayList([]const u8) = .empty;
     var out_dir: []const u8 = "zig-out/win32";
     var version: []const u8 = "71.0.45-preview";
     var find_name: ?[]const u8 = null;
@@ -36,22 +31,35 @@ pub fn main(init: std.process.Init.Minimal) !void {
             version = it.next() orelse return error.MissingValue;
         } else if (std.mem.eql(u8, arg, "--find")) {
             find_name = it.next() orelse return error.MissingValue;
+        } else if (std.mem.eql(u8, arg, "--winmd")) {
+            try winmds.append(arena, it.next() orelse return error.MissingValue);
+        } else if (std.mem.startsWith(u8, arg, "--")) {
+            std.debug.print("win32zig: unknown option {s}\n", .{arg});
+            std.process.exit(1);
+        } else {
+            try winmds.append(arena, arg);
         }
     }
+    if (winmds.items.len == 0) {
+        std.debug.print("usage: win32zig <winmd-path>... [--out <dir>] [--version <metadata-version>] [--find <TypeName>]\n" ++
+            "  pass every assembly of the metadata package (Windows.Win32.winmd first)\n" ++
+            "  default --out is zig-out/win32 (generator-local output)\n", .{});
+        std.process.exit(1);
+    }
 
-    const ctx = try md.Context.load(arena, io, winmd_path);
+    const bundle = try md.Bundle.loadMany(arena, io, winmds.items);
     var attr_diag: std.ArrayList(u8) = .empty;
-    const attrs = try attr.build(arena, &ctx, &attr_diag);
-    var db = try lower.Db.build(arena, &ctx, attrs);
+    const attrs = try attr.build(arena, &bundle, &attr_diag);
+    var db = try lower.Db.build(arena, &bundle, attrs);
     try db.diag.appendSlice(arena, attr_diag.items);
 
     if (find_name) |fname| {
-        for (0..ctx.tables.row_counts.TypeDef) |i_u| {
+        for (0..bundle.count(.TypeDef)) |i_u| {
             const i: u32 = @intCast(i_u);
             if (std.mem.indexOf(u8, db.short[i], fname) == null) continue;
             std.debug.print("TypeDef {d}: ns={s} full={s} kind={t} parent={?d} top={d} arch={d} emit_name={s}\n", .{ i, db.ns[i], db.full[i], db.kind[i], db.parent[i], db.top[i], db.arch[i], db.emit_name[i] });
             for (db.attrs.attrsFor(.TypeDef, i)) |*a| std.debug.print("   attr {s} fixed={d} named={d}\n", .{ a.simple, a.fixed.len, a.named.len });
-            std.debug.print("   fields={d} children={d}\n", .{ ctx.tables.typeDefRange(i, .fields).count(), db.children[i].len });
+            std.debug.print("   fields={d} children={d}\n", .{ db.fieldsOf(i).count(), db.children[i].len });
         }
         return;
     }
@@ -63,11 +71,12 @@ pub fn main(init: std.process.Init.Minimal) !void {
         .zig_version = zig_version,
         .runtime_file = "runtime/zig.zig",
         .template_dir = "templates",
+        .inputs = winmds.items,
     };
     const stats = try emit.generate(arena, io, &db, opts);
 
     std.debug.print(
-        "win32zig: generated {s}\n" ++
+        "win32zig: generated {s} from {d} winmd assembly(s)\n" ++
             "  namespaces      = {d}\n" ++
             "  enums           = {d}\n" ++
             "  records         = {d}\n" ++
@@ -83,6 +92,7 @@ pub fn main(init: std.process.Init.Minimal) !void {
             "  attr_decode_failures = {d}\n",
         .{
             out_dir,
+            winmds.items.len,
             db.namespaces.len,
             stats.enums,
             stats.records,

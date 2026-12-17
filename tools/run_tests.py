@@ -14,6 +14,7 @@ import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BINDINGS = os.path.join(ROOT, "zig-out", "win32")
+WINMDS = ["metadata/Windows.Win32.winmd", "metadata/Microsoft.Direct3D.D3D12.winmd"]
 ZIG = os.environ.get("ZIG", "zig")
 env = dict(os.environ)
 env.setdefault("ZIG_GLOBAL_CACHE_DIR", os.path.join(os.path.dirname(ROOT), ".zig-global"))
@@ -28,9 +29,8 @@ def run(cmd, cwd=ROOT):
 
 
 def generate(out_dir):
-    run([ZIG, "build", "-Doptimize=ReleaseFast", "run", "--",
-         "metadata/Windows.Win32.winmd", "--out", out_dir,
-         "--version", "71.0.45-preview"])
+    run([ZIG, "build", "-Doptimize=ReleaseFast", "run", "--", *WINMDS,
+         "--out", out_dir, "--version", "71.0.45-preview"])
 
 
 def compare_dirs(a, b):
@@ -67,7 +67,7 @@ def main():
     if not quick:
         run([sys.executable, "tools/check_all.py", BINDINGS, "6"])
 
-    run([sys.executable, "tools/abi_check.py"])
+    run([sys.executable, "tools/abi_check.py", BINDINGS])
 
     src = os.path.join(ROOT, "test", "runtime_test.zig")
     dst = os.path.join(BINDINGS, "_runtime_test.zig")

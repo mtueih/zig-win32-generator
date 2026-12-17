@@ -45,13 +45,19 @@ pub fn build(b: *std.Build) void {
     const gen_step = b.step("gen", "Generate Zig bindings from a winmd file");
     gen_step.dependOn(&gen.step);
 
-    const check = b.addSystemCommand(&.{ "python", "tools/check_all.py", "../win32", "6" });
-    const check_step = b.step("check", "Compile-check every generated namespace module");
+    // All verification is self-contained: run_tests.py generates into the git-ignored
+    // zig-out/win32 directory first, then checks that temporary output. No other repo.
+    const check = b.addSystemCommand(&.{ "python", "tools/run_tests.py" });
+    const check_step = b.step("check", "Generate locally and compile-check every namespace module");
     check_step.dependOn(&check.step);
 
     const test_cmd = b.addSystemCommand(&.{ "python", "tools/run_tests.py", "--quick" });
-    const test_step = b.step("test", "Run ABI and runtime smoke tests");
+    const test_step = b.step("test", "Generate locally and run ABI/runtime smoke tests");
     test_step.dependOn(&test_cmd.step);
+
+    const verify_cmd = b.addSystemCommand(&.{ "python", "tools/run_tests.py", "--determinism" });
+    const verify_step = b.step("verify", "Full self-contained verification including determinism");
+    verify_step.dependOn(&verify_cmd.step);
 
     const update = b.addSystemCommand(&.{ "python", "tools/update_metadata.py" });
     const update_step = b.step("update", "Bump metadata.lock.json to the latest win32metadata and regenerate");

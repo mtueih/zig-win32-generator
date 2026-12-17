@@ -70,7 +70,11 @@ pub const Renderer = struct {
             if (i > 0) out.appendSlice(self.arena, ", ") catch @panic("oom");
             out.appendSlice(self.arena, self.render(p, false, false)) catch @panic("oom");
         }
-        out.appendSlice(self.arena, ") callconv(.winapi) ") catch @panic("oom");
+        if (m.vararg) {
+            if (m.params.len > 0) out.appendSlice(self.arena, ", ...") catch @panic("oom") else out.appendSlice(self.arena, "...") catch @panic("oom");
+        }
+        const cc: []const u8 = if (m.vararg) ".c" else ".winapi";
+        out.print(self.arena, ") callconv({s}) ", .{cc}) catch @panic("oom");
         out.appendSlice(self.arena, self.render(m.ret, false, false)) catch @panic("oom");
         out.appendSlice(self.arena, ";") catch @panic("oom");
         return out.items;

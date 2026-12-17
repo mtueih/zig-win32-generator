@@ -3,8 +3,16 @@
   "version": "71.0.45-preview",
   "url": "https://api.nuget.org/v3-flatcontainer/microsoft.windows.sdk.win32metadata/71.0.45-preview/microsoft.windows.sdk.win32metadata.71.0.45-preview.nupkg",
   "sha256_nupkg": "c26f8ac7190dcd5599d074b534c5e2c1860cca84e107a63090ac22aceb7ad556",
-  "winmd": "Windows.Win32.winmd",
-  "sha256_winmd": "b9e476a81e14060040804e4cf09b2973fc53a174befc7b3b670d4db72eef55af",
+  "winmds": [
+    {
+      "name": "Windows.Win32.winmd",
+      "sha256": "b9e476a81e14060040804e4cf09b2973fc53a174befc7b3b670d4db72eef55af"
+    },
+    {
+      "name": "Microsoft.Direct3D.D3D12.winmd",
+      "sha256": "bca2f7053543c734ca5df9c4242c1508f5d1173fbe502f4fcc1f03e6de095176"
+    }
+  ],
   "winmd_zig_commit": "5d81477445de455d7e9ae2abf47c74c4c01be932",
   "winmd_zig_url": "https://github.com/marler8997/winmd-zig/archive/5d81477445de455d7e9ae2abf47c74c4c01be932.zip"
 }

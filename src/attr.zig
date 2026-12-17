@@ -138,7 +138,6 @@ fn simpleAttrName(name: []const u8) []const u8 {
 }
 
 pub const AttrMap = struct {
-    ctx: *const md.Context,
     map: std.AutoHashMapUnmanaged(u64, std.ArrayListUnmanaged(Attr)) = .{},
     failed: u32 = 0,
     total: u32 = 0,
@@ -190,10 +189,10 @@ pub const ParentTable = enum(u5) {
     MethodSpec = 21,
 };
 
-fn ctorInfo(arena: std.mem.Allocator, ctx: *const md.Context, method: winmd.CustomAttrMethod, cache: *std.AutoHashMapUnmanaged(u64, ?CtorInfo)) ?CtorInfo {
+fn ctorInfo(arena: std.mem.Allocator, ctx: *const md.Context, asm_id: usize, method: winmd.CustomAttrMethod, cache: *std.AutoHashMapUnmanaged(u64, ?CtorInfo)) ?CtorInfo {
     const table_raw: u8 = @intCast(@intFromEnum(method.table));
     const idx = method.index.asIndex() orelse return null;
-    const key: u64 = (@as(u64, table_raw) << 32) | idx;
+    const key: u64 = (@as(u64, @intCast(asm_id)) << 48) | (@as(u64, table_raw) << 40) | idx;
     if (cache.get(key)) |cached| return cached;
     var info: ?CtorInfo = null;
     if (table_raw == 3) { // MemberRef
@@ -301,15 +300,18 @@ fn decodeValue(arena: std.mem.Allocator, info: CtorInfo, blob: []const u8) !Attr
     return .{ .ns = info.ns, .simple = info.simple, .fixed = fixed.items, .named = named.items };
 }
 
-pub fn build(arena: std.mem.Allocator, ctx: *const md.Context, diag: ?*std.ArrayList(u8)) !AttrMap {
-    var result: AttrMap = .{ .ctx = ctx };
+pub fn build(arena: std.mem.Allocator, bundle: *const md.Bundle, diag: ?*std.ArrayList(u8)) !AttrMap {
+    var result: AttrMap = .{};
     var cache: std.AutoHashMapUnmanaged(u64, ?CtorInfo) = .{};
     var failures: u32 = 0;
     var idx: u32 = 0;
-    while (idx < ctx.tables.row_counts.CustomAttr) : (idx += 1) {
-        const ca = ctx.tables.row(.CustomAttr, @intCast(idx));
+    const total = bundle.count(.CustomAttr);
+    while (idx < total) : (idx += 1) {
+        const asm_id = bundle.asmOf(.CustomAttr, idx);
+        const ctx = bundle.ctxOf(.CustomAttr, idx);
+        const ca = bundle.row(.CustomAttr, idx);
         result.total += 1;
-        const info = ctorInfo(arena, ctx, ca.method, &cache) orelse {
+        const info = ctorInfo(arena, ctx, asm_id, ca.method, &cache) orelse {
             result.failed += 1;
             failures += 1;
             continue;
@@ -323,7 +325,9 @@ pub fn build(arena: std.mem.Allocator, ctx: *const md.Context, diag: ?*std.Array
             }
             continue;
         };
-        const key = md.parentKey(@intFromEnum(ca.parent.table), @intCast(ca.parent.index.asIndex() orelse continue));
+        const parent_idx = ca.parent.index.asIndex() orelse continue;
+        const parent_global = bundle.parentGlobal(@intFromEnum(ca.parent.table), asm_id, @intCast(parent_idx)) orelse continue;
+        const key = md.parentKey(@intFromEnum(ca.parent.table), parent_global);
         const gop = try result.map.getOrPut(arena, key);
         if (!gop.found_existing) gop.value_ptr.* = .empty;
         try gop.value_ptr.append(arena, attr);

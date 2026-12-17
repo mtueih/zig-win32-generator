@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: ISC
-"""Fetch the pinned Win32 metadata (winmd) and the pinned winmd-zig dependency.
+"""Fetch the pinned Win32 metadata assemblies and the pinned winmd-zig dependency.
 
 Usage: python tools/fetch_metadata.py [--force]
 
 Reads metadata.lock.json, downloads the NuGet package, verifies SHA-256 hashes,
-and extracts Windows.Win32.winmd into metadata/. Also extracts the pinned
-winmd-zig snapshot into tools/winmd-zig/ when missing.
+and extracts every listed winmd (Windows.Win32.winmd and the D3D12 assembly)
+into metadata/. Also extracts the pinned winmd-zig snapshot into
+tools/winmd-zig/ when missing.
 """
 import hashlib
 import io
@@ -37,22 +38,28 @@ def main():
     lock = json.load(open(os.path.join(ROOT, "metadata.lock.json"), encoding="utf-8"))
     meta_dir = os.path.join(ROOT, "metadata")
     os.makedirs(meta_dir, exist_ok=True)
-    winmd_path = os.path.join(meta_dir, lock["winmd"])
+    specs = lock["winmds"]
+    missing = [s for s in specs if force or not os.path.exists(os.path.join(meta_dir, s["name"]))]
 
-    if force or not os.path.exists(winmd_path):
+    if missing:
         data = fetch(lock["url"])
         got = hashlib.sha256(data).hexdigest()
         if got != lock["sha256_nupkg"]:
             sys.exit(f"nupkg sha256 mismatch: {got} != {lock['sha256_nupkg']}")
-        winmd = zipfile.ZipFile(io.BytesIO(data)).read(lock["winmd"])
-        got = hashlib.sha256(winmd).hexdigest()
-        if got != lock["sha256_winmd"]:
-            sys.exit(f"winmd sha256 mismatch: {got} != {lock['sha256_winmd']}")
-        with open(winmd_path, "wb") as f:
-            f.write(winmd)
-        print(f"extracted {winmd_path} ({len(winmd)} bytes)")
+        z = zipfile.ZipFile(io.BytesIO(data))
+        for spec in specs:
+            winmd_path = os.path.join(meta_dir, spec["name"])
+            if not force and os.path.exists(winmd_path):
+                continue
+            winmd = z.read(spec["name"])
+            got = hashlib.sha256(winmd).hexdigest()
+            if got != spec["sha256"]:
+                sys.exit(f"{spec['name']} sha256 mismatch: {got} != {spec['sha256']}")
+            with open(winmd_path, "wb") as f:
+                f.write(winmd)
+            print(f"extracted {winmd_path} ({len(winmd)} bytes)")
     else:
-        print(f"already present: {winmd_path}")
+        print("already present: " + ", ".join(s["name"] for s in specs))
 
     dest = os.path.join(ROOT, "tools", "winmd-zig")
     if force or not os.path.isdir(dest):

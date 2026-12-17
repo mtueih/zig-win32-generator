@@ -136,3 +136,111 @@ pub fn tryNameJoin(arena: std.mem.Allocator, a: []const u8, b: []const u8) []con
 pub fn parentKey(table_raw: u32, index: u32) u64 {
     return (@as(u64, table_raw) << 32) | @as(u64, index);
 }
+
+/// One or more winmd files viewed as a single metadata surface.
+///
+/// Row ids crossing stage boundaries are "global": for every table, assembly A's
+/// rows occupy [base(A), base(A) + count(A)) and the next assembly follows.
+/// Use `localOf`/`ctxOf`/`row` to reach the owning Context.
+pub const Bundle = struct {
+    arena: std.mem.Allocator,
+    ctxs: []Context,
+    /// bases[asm][@intFromEnum(winmd.Table)] = first global row id of that table.
+    bases: [][]u32,
+
+    pub fn loadMany(arena: std.mem.Allocator, io: std.Io, paths: []const []const u8) !Bundle {
+        const ctxs = try arena.alloc(Context, paths.len);
+        for (paths, 0..) |path, i| ctxs[i] = try Context.load(arena, io, path);
+        const bases = try arena.alloc([]u32, paths.len);
+        for (0..paths.len) |a| {
+            const base_row = try arena.alloc(u32, 64);
+            @memset(base_row, 0);
+            bases[a] = base_row;
+            if (a > 0) {
+                inline for (std.meta.tags(winmd.Table)) |t| {
+                    bases[a][@intFromEnum(t)] = bases[a - 1][@intFromEnum(t)] + countIn(&ctxs[a - 1], t);
+                }
+            }
+        }
+        return .{ .arena = arena, .ctxs = ctxs, .bases = bases };
+    }
+
+    fn countIn(ctx: *const Context, table: winmd.Table) u32 {
+        return switch (table) {
+            inline else => |t| @field(ctx.tables.row_counts, @tagName(t)),
+        };
+    }
+
+    pub fn count(self: *const Bundle, table: winmd.Table) u32 {
+        var total: u32 = 0;
+        for (self.ctxs) |*c| total += countIn(c, table);
+        return total;
+    }
+
+    pub fn global(self: *const Bundle, table: winmd.Table, asm_id: usize, local: u32) u32 {
+        return self.bases[asm_id][@intFromEnum(table)] + local;
+    }
+
+    pub fn asmOf(self: *const Bundle, table: winmd.Table, gid: u32) usize {
+        for (0..self.ctxs.len) |a| {
+            const start = self.bases[a][@intFromEnum(table)];
+            if (gid < start + countIn(&self.ctxs[a], table)) return a;
+        }
+        @panic("global row id out of range");
+    }
+
+    pub fn localOf(self: *const Bundle, table: winmd.Table, gid: u32) u32 {
+        const a = self.asmOf(table, gid);
+        return gid - self.bases[a][@intFromEnum(table)];
+    }
+
+    pub fn ctxOf(self: *const Bundle, table: winmd.Table, gid: u32) *Context {
+        return &self.ctxs[self.asmOf(table, gid)];
+    }
+
+    pub fn row(self: *const Bundle, comptime table: winmd.Table, gid: u32) winmd.Row(table) {
+        const a = self.asmOf(table, gid);
+        return self.ctxs[a].tables.row(table, gid - self.bases[a][@intFromEnum(table)]);
+    }
+
+    /// Map a CustomAttr parent table number (attr.ParentTable) + local index to a
+    /// global row id of the corresponding winmd table.
+    pub fn parentGlobal(self: *const Bundle, parent_raw: u32, asm_id: usize, local: u32) ?u32 {
+        const t: winmd.Table = switch (parent_raw) {
+            0 => .MethodDef,
+            1 => .Field,
+            2 => .TypeRef,
+            3 => .TypeDef,
+            4 => .Param,
+            5 => .InterfaceImpl,
+            6 => .MemberRef,
+            7 => .Module,
+            9 => .Property,
+            10 => .Event,
+            11 => .StandAloneSig,
+            12 => .ModuleRef,
+            13 => .TypeSpec,
+            14 => .Assembly,
+            15 => .AssemblyRef,
+            16 => .File,
+            17 => .ExportedType,
+            18 => .ManifestResource,
+            19 => .GenericParam,
+            20 => .GenericParamConstraint,
+            21 => .MethodSpec,
+            else => return null,
+        };
+        return self.global(t, asm_id, local);
+    }
+
+    /// ConstantParent.Table raw value (Field=0, Param=1, Property=2) -> global id.
+    pub fn constantParentGlobal(self: *const Bundle, parent_raw: u32, asm_id: usize, local: u32) ?u32 {
+        const t: winmd.Table = switch (parent_raw) {
+            0 => .Field,
+            1 => .Param,
+            2 => .Property,
+            else => return null,
+        };
+        return self.global(t, asm_id, local);
+    }
+};

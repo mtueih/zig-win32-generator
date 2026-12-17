@@ -17,6 +17,7 @@ pub const Options = struct {
     zig_version: []const u8,
     runtime_file: []const u8,
     template_dir: []const u8,
+    inputs: []const []const u8 = &.{},
 };
 
 pub const Stats = struct {
@@ -126,12 +127,12 @@ fn naturalAlign(db: *const lower.Db, t_in: *const sig.Type, depth: u32) u32 {
 }
 
 fn recordAlign(db: *const lower.Db, td: u32, depth: u32) u32 {
-    const ctx = db.ctx;
     var max_align: u32 = 1;
-    const fr = ctx.tables.typeDefRange(td, .fields);
+    const fr = db.fieldsOf(td);
     var fi = fr.start;
     while (fi < fr.limit) : (fi += 1) {
-        const f = ctx.tables.row(.Field, fi);
+        const ctx = db.ctxOf(.Field, fi);
+        const f = db.rowAt(.Field, fi);
         if (f.attributes.literal or f.attributes.static) continue;
         const t = sig.decodeField(db.arena, ctx, ctx.blob(f.signature)) catch continue;
         const a = naturalAlign(db, t, depth + 1);
@@ -144,11 +145,11 @@ fn recordAlign(db: *const lower.Db, td: u32, depth: u32) u32 {
 }
 
 fn typedefUnderlying(db: *const lower.Db, td: u32) ?*sig.Type {
-    const ctx = db.ctx;
-    const fr = ctx.tables.typeDefRange(td, .fields);
+    const fr = db.fieldsOf(td);
     var fi = fr.start;
     while (fi < fr.limit) : (fi += 1) {
-        const f = ctx.tables.row(.Field, fi);
+        const ctx = db.ctxOf(.Field, fi);
+        const f = db.rowAt(.Field, fi);
         if (f.attributes.literal or f.attributes.static) continue;
         return sig.decodeField(db.arena, ctx, ctx.blob(f.signature)) catch null;
     }
@@ -156,16 +157,16 @@ fn typedefUnderlying(db: *const lower.Db, td: u32) ?*sig.Type {
 }
 
 fn enumInfoFor(db: *const lower.Db, td: u32) !StructEnumInfo {
-    const ctx = db.ctx;
     const arena = db.arena;
     var bits: u32 = 32;
     var signed = true;
     var has_value_field = false;
-    const fr = ctx.tables.typeDefRange(td, .fields);
+    const fr = db.fieldsOf(td);
     var members: std.ArrayList(EnumMember) = .empty;
     var fi = fr.start;
     while (fi < fr.limit) : (fi += 1) {
-        const f = ctx.tables.row(.Field, fi);
+        const ctx = db.ctxOf(.Field, fi);
+        const f = db.rowAt(.Field, fi);
         const fname = ctx.str(f.name);
         if (std.mem.eql(u8, fname, "value__") and !f.attributes.literal) {
             const t = sig.decodeField(arena, ctx, ctx.blob(f.signature)) catch continue;
@@ -182,8 +183,9 @@ fn enumInfoFor(db: *const lower.Db, td: u32) !StructEnumInfo {
         if (!f.attributes.literal) continue;
         if (std.mem.eql(u8, fname, "value__")) continue;
         const cidx = db.const_map.get(md.parentKey(@intCast(0), fi)) orelse continue;
-        const c = ctx.tables.row(.Constant, cidx);
-        const vb = ctx.blob(c.value);
+        const cctx = db.ctxOf(.Constant, cidx);
+        const c = db.rowAt(.Constant, cidx);
+        const vb = cctx.blob(c.value);
         const raw = lower.readConstUnsigned(vb);
         const nbits: u32 = if (vb.len > 0) @intCast(vb.len * 8) else bits;
         const val: i128 = if (signed) @as(i128, signExtend(raw, nbits)) else @as(i128, raw);
@@ -369,11 +371,11 @@ fn emitRecord(
     stats: *Stats,
 ) void {
     const arena = db.arena;
-    const ctx = db.ctx;
+    const ctx = db.ctxOf(.TypeDef, td);
     stats.records += 1;
-    const row = ctx.tables.row(.TypeDef, td);
+    const row = db.rowAt(.TypeDef, td);
     var is_union = row.attributes.layout == .explicit;
-    const fr = ctx.tables.typeDefRange(td, .fields);
+    const fr = db.fieldsOf(td);
     var field_count: u32 = 0;
     {
         var fi0 = fr.start;
@@ -381,7 +383,7 @@ fn emitRecord(
             if (db.field_offsets.contains(fi0)) {
                 is_union = true;
             }
-            const f0 = ctx.tables.row(.Field, fi0);
+            const f0 = db.rowAt(.Field, fi0);
             if (!(f0.attributes.literal or f0.attributes.static)) field_count += 1;
         }
     }
@@ -397,7 +399,7 @@ fn emitRecord(
     const pack: u32 = db.pack_map.get(td) orelse 0;
     var fi = fr.start;
     while (fi < fr.limit) : (fi += 1) {
-        const f = ctx.tables.row(.Field, fi);
+        const f = db.rowAt(.Field, fi);
         if (f.attributes.literal or f.attributes.static) continue;
         const fname = naming.ident(arena, ctx.str(f.name));
         const t = sig.decodeField(arena, ctx, ctx.blob(f.signature)) catch {
@@ -438,17 +440,17 @@ fn emitDelegate(
     stats: *Stats,
 ) void {
     const arena = db.arena;
-    const ctx = db.ctx;
+    const ctx = db.ctxOf(.TypeDef, td);
     stats.delegates += 1;
     var cc: []const u8 = ".winapi";
     if (db.attrs.find(.TypeDef, td, "UnmanagedFunctionPointer")) |a| {
         if (a.fixed.len > 0) cc = overrides.callconvFromUnmanagedAttr(a.fixed[0].asUint());
     }
-    const mr = ctx.tables.typeDefRange(td, .methods);
+    const mr = db.methodsOf(td);
     var invoke_idx: ?u32 = null;
     var mi = mr.start;
     while (mi < mr.limit) : (mi += 1) {
-        const m = ctx.tables.row(.MethodDef, mi);
+        const m = db.rowAt(.MethodDef, mi);
         if (std.mem.eql(u8, ctx.str(m.name), "Invoke")) {
             invoke_idx = @intCast(mi);
             break;
@@ -459,14 +461,15 @@ fn emitDelegate(
         stats.warnings += 1;
         return;
     };
-    const m = ctx.tables.row(.MethodDef, idx);
+    const m = db.rowAt(.MethodDef, idx);
     const ms = sig.decodeMethod(arena, ctx, ctx.blob(m.signature)) catch {
         ww(buf, arena, "{s}{s}{s} = *const fn() callconv(.winapi) void;\n", .{ indent, prefix, name });
         stats.warnings += 1;
         return;
     };
+    if (ms.vararg) cc = ".c";
     // param rows by sequence
-    const pr = ctx.tables.methodParams(idx);
+    const pr = db.paramsOf(idx);
     var out: std.ArrayList(u8) = .empty;
     var used: std.StringHashMapUnmanaged(void) = .{};
     for (ms.params, 0..) |pt, i| {
@@ -476,7 +479,7 @@ fn emitDelegate(
         var is_const = false;
         var pi = pr.start;
         while (pi < pr.limit) : (pi += 1) {
-            const prow = ctx.tables.row(.Param, pi);
+            const prow = db.rowAt(.Param, pi);
             if (prow.sequence == seq) {
                 pname = ctx.str(prow.name);
                 is_const = db.attrs.has(.Param, pi, "Const");
@@ -488,6 +491,9 @@ fn emitDelegate(
         out.print(arena, "{s}: {s}", .{ fixed_name, text }) catch @panic("oom");
     }
     const ret = r.render(ms.ret, false, false);
+    if (ms.vararg) {
+        if (ms.params.len > 0) out.appendSlice(arena, ", ...") catch @panic("oom") else out.appendSlice(arena, "...") catch @panic("oom");
+    }
     ww(buf, arena, "{s}{s}{s} = *const fn({s}) callconv({s}) {s};\n", .{ indent, prefix, name, out.items, cc, ret });
 }
 
@@ -544,7 +550,7 @@ fn emitCom(
     stats: *Stats,
 ) void {
     const arena = db.arena;
-    const ctx = db.ctx;
+    const ctx = db.ctxOf(.TypeDef, td);
     stats.coms += 1;
     const inner = std.fmt.allocPrint(arena, "{s}    ", .{indent}) catch @panic("oom");
 
@@ -562,10 +568,10 @@ fn emitCom(
     var zig_method_names: std.AutoHashMapUnmanaged(u32, []const u8) = .{};
     {
         var used_m: std.StringHashMapUnmanaged(void) = .{};
-        const mr0 = ctx.tables.typeDefRange(td, .methods);
+        const mr0 = db.methodsOf(td);
         var mi0 = mr0.start;
         while (mi0 < mr0.limit) : (mi0 += 1) {
-            const m0 = ctx.tables.row(.MethodDef, mi0);
+            const m0 = db.rowAt(.MethodDef, mi0);
             const raw0 = ctx.str(m0.name);
             if (raw0.len == 0 or raw0[0] == '.') continue;
             var cand: []const u8 = raw0;
@@ -586,10 +592,10 @@ fn emitCom(
         ww(buf, arena, "{s}    base: {s}.VTable,\n", .{ inner, base_ref });
     }
 
-    const mr = ctx.tables.typeDefRange(td, .methods);
+    const mr = db.methodsOf(td);
     var mi = mr.start;
     while (mi < mr.limit) : (mi += 1) {
-        const m = ctx.tables.row(.MethodDef, mi);
+        const m = db.rowAt(.MethodDef, mi);
         const mname_raw = ctx.str(m.name);
         if (mname_raw.len == 0 or mname_raw[0] == '.') continue;
         const ms = sig.decodeMethod(arena, ctx, ctx.blob(m.signature)) catch {
@@ -598,14 +604,14 @@ fn emitCom(
         };
         const mname = zig_method_names.get(@intCast(mi)) orelse continue;
         ww(buf, arena, "{s}    {s}: *const fn(*const {s}", .{ inner, mname, name });
-        const pr = ctx.tables.methodParams(@intCast(mi));
+        const pr = db.paramsOf(@intCast(mi));
         var i: usize = 0;
         while (i < ms.params.len) : (i += 1) {
             const seq: u32 = @intCast(i + 1);
             var is_const = false;
             var pi = pr.start;
             while (pi < pr.limit) : (pi += 1) {
-                const prow = ctx.tables.row(.Param, pi);
+                const prow = db.rowAt(.Param, pi);
                 if (prow.sequence == seq) {
                     is_const = db.attrs.has(.Param, pi, "Const");
                     break;
@@ -631,18 +637,18 @@ fn emitCom(
     {
         var mi2 = mr.start;
         while (mi2 < mr.limit) : (mi2 += 1) {
-            const raw2 = ctx.str(ctx.tables.row(.MethodDef, mi2).name);
+            const raw2 = ctx.str(db.rowAt(.MethodDef, mi2).name);
             if (raw2.len > 0) com_avoid.put(arena, raw2, {}) catch @panic("oom");
         }
     }
     mi = mr.start;
     while (mi < mr.limit) : (mi += 1) {
-        const m = ctx.tables.row(.MethodDef, mi);
+        const m = db.rowAt(.MethodDef, mi);
         const mname_raw = ctx.str(m.name);
         if (mname_raw.len == 0 or mname_raw[0] == '.') continue;
         const ms = sig.decodeMethod(arena, ctx, ctx.blob(m.signature)) catch continue;
         const mname = zig_method_names.get(@intCast(mi)) orelse continue;
-        const pr = ctx.tables.methodParams(@intCast(mi));
+        const pr = db.paramsOf(@intCast(mi));
         var params: std.ArrayList(u8) = .empty;
         var args: std.ArrayList(u8) = .empty;
         var used: std.StringHashMapUnmanaged(void) = .{};
@@ -653,7 +659,7 @@ fn emitCom(
             var is_const = false;
             var pi = pr.start;
             while (pi < pr.limit) : (pi += 1) {
-                const prow = ctx.tables.row(.Param, pi);
+                const prow = db.rowAt(.Param, pi);
                 if (prow.sequence == seq) {
                     pname = ctx.str(prow.name);
                     is_const = db.attrs.has(.Param, pi, "Const");
@@ -680,23 +686,27 @@ fn emitCom(
 
 fn emitFunction(r: *zigtype.Renderer, db: *lower.Db, mi: u32, buf: *std.ArrayList(u8), stats: *Stats, decl_name: []const u8, prefix: []const u8) void {
     const arena = db.arena;
-    const ctx = db.ctx;
-    const m = ctx.tables.row(.MethodDef, mi);
+    const ctx = db.ctxOf(.MethodDef, mi);
+    const m = db.rowAt(.MethodDef, mi);
     const mname_raw = ctx.str(m.name);
     const im_idx = db.impl_map.get(mi) orelse return;
-    const im = ctx.tables.row(.ImplMap, im_idx);
+    const imctx = db.ctxOf(.ImplMap, im_idx);
+    const im = db.rowAt(.ImplMap, im_idx);
     const ms = sig.decodeMethod(arena, ctx, ctx.blob(m.signature)) catch {
         stats.warnings += 1;
         db.diag.print(arena, "warning: cannot decode method {s} (sig {x})\n", .{ mname_raw, ctx.blob(m.signature) }) catch {};
         return;
     };
-    const module_name = if (im.import_scope.asIndex()) |si| ctx.str(ctx.tables.row(.ModuleRef, @intCast(si)).name) else "";
+    const module_name = if (im.import_scope.asIndex()) |si| imctx.str(imctx.tables.row(.ModuleRef, @intCast(si)).name) else "";
     const lib = libName(arena, module_name);
-    const entry = ctx.str(im.import_name);
-    const cc = overrides.callconvFromImplMap(@intFromEnum(im.flags.call_conv));
+    const entry = imctx.str(im.import_name);
+    var cc = overrides.callconvFromImplMap(@intFromEnum(im.flags.call_conv));
+    // x86 stdcall cannot carry a variable argument list. `.c` maps to cdecl on
+    // x86 and to the native ABI on x86_64/aarch64, so it is correct everywhere.
+    if (ms.vararg) cc = ".c";
     const mname = naming.ident(arena, decl_name);
 
-    const pr = ctx.tables.methodParams(mi);
+    const pr = db.paramsOf(mi);
     var params: std.ArrayList(u8) = .empty;
     var types_only: std.ArrayList(u8) = .empty;
     var used: std.StringHashMapUnmanaged(void) = .{};
@@ -707,7 +717,7 @@ fn emitFunction(r: *zigtype.Renderer, db: *lower.Db, mi: u32, buf: *std.ArrayLis
         var is_const = false;
         var pi = pr.start;
         while (pi < pr.limit) : (pi += 1) {
-            const prow = ctx.tables.row(.Param, pi);
+            const prow = db.rowAt(.Param, pi);
             if (prow.sequence == seq) {
                 pname = ctx.str(prow.name);
                 is_const = db.attrs.has(.Param, pi, "Const");
@@ -759,13 +769,14 @@ const ConstLine = struct { name: []const u8, raw_name: []const u8, key: []const 
 
 fn renderConstantLine(r: *zigtype.Renderer, db: *lower.Db, fi: u32, field_sig_t: *const sig.Type, name_override: ?[]const u8) ?ConstLine {
     const arena = db.arena;
-    const ctx = db.ctx;
-    const f = ctx.tables.row(.Field, fi);
+    const ctx = db.ctxOf(.Field, fi);
+    const f = db.rowAt(.Field, fi);
     const raw_name = ctx.str(f.name);
     if (raw_name.len == 0) return null;
     const cidx = db.const_map.get(md.parentKey(@intCast(0), fi)) orelse return null;
-    const c = ctx.tables.row(.Constant, cidx);
-    const vb = ctx.blob(c.value);
+    const cctx = db.ctxOf(.Constant, cidx);
+    const c = db.rowAt(.Constant, cidx);
+    const vb = cctx.blob(c.value);
     const key = name_override orelse raw_name;
     const name = naming.ident(arena, key);
     const t = unwrapCmod(field_sig_t);
@@ -966,6 +977,23 @@ fn constLess(_: void, a: ConstLine, b: ConstLine) bool {
 
 const ImportEntry = struct { name: []const u8, rel: []const u8 };
 
+fn zigStringInner(arena: std.mem.Allocator, s: []const u8) []const u8 {
+    var out: std.ArrayList(u8) = .empty;
+    for (s) |c| switch (c) {
+        '"' => out.appendSlice(arena, "\\\"") catch @panic("oom"),
+        '\\' => out.appendSlice(arena, "\\\\") catch @panic("oom"),
+        '\n' => out.appendSlice(arena, "\\n") catch @panic("oom"),
+        '\r' => out.appendSlice(arena, "\\r") catch @panic("oom"),
+        '\t' => out.appendSlice(arena, "\\t") catch @panic("oom"),
+        else => if (c < 0x20 or c == 0x7f) {
+            out.print(arena, "\\x{x:0>2}", .{c}) catch @panic("oom");
+        } else {
+            out.append(arena, c) catch @panic("oom");
+        },
+    };
+    return out.items;
+}
+
 fn importLess(_: void, a: ImportEntry, b: ImportEntry) bool {
     return std.mem.lessThan(u8, a.name, b.name);
 }
@@ -1008,12 +1036,12 @@ fn emitNamespace(
     opts: Options,
     stats: *Stats,
 ) !void {
-    const ctx = db.ctx;
     var r = zigtype.Renderer.init(db, arena, nsi.full, nsi.apis_td orelse 0);
     var body: std.ArrayList(u8) = .empty;
-    var uses_builtin = false;
     var used_names: std.StringHashMapUnmanaged(void) = .{};
     var type_names: std.StringHashMapUnmanaged(void) = .{};
+    var skip_bits: std.StringHashMapUnmanaged(u8) = .{};
+    var decl_names: std.ArrayList([]const u8) = .empty;
     for (nsi.decl_types.items) |td| try type_names.put(arena, db.short[td], {});
 
     // All names visible at namespace scope: generated parameter names must not shadow any of them.
@@ -1023,19 +1051,20 @@ fn emitNamespace(
         try avoid_names.put(arena, overrides.typeRename(db.short[td]), {});
     }
     if (nsi.apis_td) |atd| {
-        const afr = ctx.tables.typeDefRange(atd, .fields);
+        const api_ctx = db.ctxOf(.TypeDef, atd);
+        const afr = db.fieldsOf(atd);
         var afi = afr.start;
         while (afi < afr.limit) : (afi += 1) {
-            const af = ctx.tables.row(.Field, afi);
+            const af = db.rowAt(.Field, afi);
             if (!af.attributes.literal) continue;
-            const anm = ctx.str(af.name);
+            const anm = api_ctx.str(af.name);
             try avoid_names.put(arena, anm, {});
             try avoid_names.put(arena, try std.fmt.allocPrint(arena, "{s}_CONST", .{anm}), {});
         }
-        const amr = ctx.tables.typeDefRange(atd, .methods);
+        const amr = db.methodsOf(atd);
         var ami = amr.start;
         while (ami < amr.limit) : (ami += 1) {
-            try avoid_names.put(arena, ctx.str(ctx.tables.row(.MethodDef, ami).name), {});
+            try avoid_names.put(arena, api_ctx.str(db.rowAt(.MethodDef, ami).name), {});
         }
     }
     r.avoid = &avoid_names;
@@ -1043,17 +1072,18 @@ fn emitNamespace(
     // ---------------- constants ----------------
     if (nsi.apis_td) |apis_td| {
         r.cur_top = apis_td;
-        const fr = ctx.tables.typeDefRange(apis_td, .fields);
+        const fr = db.fieldsOf(apis_td);
         var lines: std.ArrayList(ConstLine) = .empty;
         var fi = fr.start;
         while (fi < fr.limit) : (fi += 1) {
-            const f = ctx.tables.row(.Field, fi);
+            const fctx = db.ctxOf(.Field, fi);
+            const f = db.rowAt(.Field, fi);
             if (!f.attributes.literal) continue;
-            const ft = sig.decodeField(arena, ctx, ctx.blob(f.signature)) catch {
+            const ft = sig.decodeField(arena, fctx, fctx.blob(f.signature)) catch {
                 stats.warnings += 1;
                 continue;
             };
-            const raw_name = ctx.str(f.name);
+            const raw_name = fctx.str(f.name);
             var override: ?[]const u8 = null;
             if (type_names.contains(raw_name)) {
                 override = try std.fmt.allocPrint(arena, "{s}_CONST", .{raw_name});
@@ -1077,6 +1107,8 @@ fn emitNamespace(
                     continue;
                 }
                 try used_names.put(arena, line.key, {});
+                try skip_bits.put(arena, line.key, 0);
+                try decl_names.append(arena, line.key);
                 last_name = line.key;
                 try body.appendSlice(arena, line.code);
                 stats.constants += 1;
@@ -1113,11 +1145,12 @@ fn emitNamespace(
                     db.diag.print(arena, "collision: type {s}::{s}\n", .{ nsi.full, nm }) catch {};
                 }
                 try used_names.put(arena, nm, {});
+                try skip_bits.put(arena, overrides.typeRename(nm), 0);
+                try decl_names.append(arena, overrides.typeRename(nm));
                 r.cur_top = db.top[list[0]];
-                if (list.len == 1) {
+                if (list.len == 1 and db.arch[list[0]] == lower.ARCH_ALL) {
                     emitTypeBody(&r, db, list[0], "pub const ", zig_name, "", &body, stats);
                 } else {
-                    uses_builtin = true;
                     stats.arch_variants += 1;
                     for (list) |td| {
                         const vname = try std.fmt.allocPrint(arena, "{s}__{s}", .{ zig_name, archSuffix(arena, db.arch[td]) });
@@ -1142,6 +1175,7 @@ fn emitNamespace(
                         }
                     }
                     ww(&body, arena, "    else => @compileError(\"{s} is not supported on this architecture\"),\n}};\n", .{nm});
+                    try skip_bits.put(arena, overrides.typeRename(nm), lower.ARCH_ALL & ~arch_covered);
                 }
             }
             try body.appendSlice(arena, "\n");
@@ -1151,16 +1185,16 @@ fn emitNamespace(
     // ---------------- functions ----------------
     if (nsi.apis_td) |apis_td| {
         r.cur_top = apis_td;
-        const mr = ctx.tables.typeDefRange(apis_td, .methods);
+        const mr = db.methodsOf(apis_td);
         var fnbuf: std.ArrayList(u8) = .empty;
         var fn_count: u32 = 0;
         var groups: std.StringHashMapUnmanaged(std.ArrayListUnmanaged(u32)) = .{};
         var order: std.ArrayList([]const u8) = .empty;
         var mi = mr.start;
         while (mi < mr.limit) : (mi += 1) {
-            const m = ctx.tables.row(.MethodDef, mi);
+            const m = db.rowAt(.MethodDef, mi);
             if (!m.attributes.pinvoke_impl) continue;
-            const nm = ctx.str(m.name);
+            const nm = db.ctxOf(.MethodDef, mi).str(m.name);
             const gop = try groups.getOrPut(arena, nm);
             if (!gop.found_existing) {
                 gop.value_ptr.* = .empty;
@@ -1177,7 +1211,10 @@ fn emitNamespace(
                 db.diag.print(arena, ")\n", .{}) catch {};
             }
             try used_names.put(arena, raw_name, {});
-            if (list.len == 1) {
+            try skip_bits.put(arena, raw_name, 0);
+            try decl_names.append(arena, raw_name);
+            const first_mask = db.archOfMethod(list[0]);
+            if (list.len == 1 and first_mask == lower.ARCH_ALL) {
                 const before = stats.functions;
                 emitFunction(&r, db, list[0], &fnbuf, stats, raw_name, "pub ");
                 if (stats.functions > before) fn_count += 1;
@@ -1200,16 +1237,21 @@ fn emitNamespace(
                     nmask += 1;
                 }
             }
+            var vlist: []const u32 = list;
             if (nmask <= 1) {
-                stats.warnings += 1;
-                db.diag.print(arena, "warning: {d} overloads of {s}::{s} with the same architecture; keeping first\n", .{ list.len, nsi.full, raw_name }) catch {};
-                const before = stats.functions;
-                emitFunction(&r, db, list[0], &fnbuf, stats, raw_name, "pub ");
-                if (stats.functions > before) fn_count += 1;
-                continue;
+                if (list.len > 1) {
+                    stats.warnings += 1;
+                    db.diag.print(arena, "warning: {d} overloads of {s}::{s} with the same architecture; keeping first\n", .{ list.len, nsi.full, raw_name }) catch {};
+                }
+                if (first_mask == lower.ARCH_ALL) {
+                    const before = stats.functions;
+                    emitFunction(&r, db, list[0], &fnbuf, stats, raw_name, "pub ");
+                    if (stats.functions > before) fn_count += 1;
+                    continue;
+                }
+                vlist = list[0..1];
             }
-            uses_builtin = true;
-            for (list) |mmi| {
+            for (vlist) |mmi| {
                 const vname = try std.fmt.allocPrint(arena, "{s}__{s}", .{ raw_name, archSuffix(arena, db.archOfMethod(mmi)) });
                 const before = stats.functions;
                 emitFunction(&r, db, mmi, &fnbuf, stats, vname, "");
@@ -1217,7 +1259,7 @@ fn emitNamespace(
             }
             ww(&fnbuf, arena, "pub const {s} = switch (builtin.target.cpu.arch) {{\n", .{naming.ident(arena, raw_name)});
             var covered: u8 = 0;
-            for (list) |mmi| {
+            for (vlist) |mmi| {
                 const bits = db.archOfMethod(mmi);
                 const vname = try std.fmt.allocPrint(arena, "{s}__{s}", .{ raw_name, archSuffix(arena, bits) });
                 const vi = naming.ident(arena, vname);
@@ -1235,6 +1277,7 @@ fn emitNamespace(
                 }
             }
             ww(&fnbuf, arena, "    else => @compileError(\"{s} is not supported on this architecture\"),\n}};\n", .{raw_name});
+            try skip_bits.put(arena, raw_name, lower.ARCH_ALL & ~covered);
             fn_count += 1;
         }
         if (fn_count > 0) {
@@ -1249,11 +1292,11 @@ fn emitNamespace(
     // ---------------- assemble ----------------
     var file: std.ArrayList(u8) = .empty;
     try file.appendSlice(arena, spdx_header);
-    ww(&file, arena, "//! NOTE: this file is autogenerated by win32zig from Windows.Win32.winmd (Win32 metadata {s}), DO NOT MODIFY\n", .{opts.metadata_version});
+    ww(&file, arena, "//! NOTE: this file is autogenerated by win32zig from Win32 metadata {s}, DO NOT MODIFY\n", .{opts.metadata_version});
     ww(&file, arena, "const std = @import(\"std\");\n", .{});
-    if (uses_builtin) ww(&file, arena, "const builtin = @import(\"builtin\");\n", .{});
+    ww(&file, arena, "const builtin = @import(\"builtin\");\n", .{});
 
-    if (r.uses_runtime or r.imports.count() > 0 or nsi.children.items.len > 0 or uses_builtin) {
+    if (r.uses_runtime or r.imports.count() > 0 or nsi.children.items.len > 0) {
         var entries: std.ArrayList(ImportEntry) = .empty;
         var it = r.imports.keyIterator();
         while (it.next()) |k| {
@@ -1283,7 +1326,37 @@ fn emitNamespace(
         if (entries.items.len > 0 or r.uses_runtime or r.imports.count() > 0) try file.appendSlice(arena, "\n");
     }
     try file.appendSlice(arena, body.items);
-    ww(&file, arena, "\ntest {{\n    @setEvalBranchQuota(comptime @import(\"std\").meta.declarations(@This()).len * 4 + 20000);\n    if (!@import(\"builtin\").is_test) return;\n    inline for (comptime @import(\"std\").meta.declarations(@This())) |decl| {{\n        const name = if (@TypeOf(decl) == [:0]const u8) decl else decl.name;\n        _ = @field(@This(), name);\n    }}\n}}\n", .{});
+    var has_skips = false;
+    {
+        var sit = skip_bits.valueIterator();
+        while (sit.next()) |v| {
+            if (v.* != 0) {
+                has_skips = true;
+                break;
+            }
+        }
+    }
+    if (!has_skips) {
+        // Compact self-test when every declaration is available on all targets.
+        ww(&file, arena, "\ntest {{\n    @setEvalBranchQuota(comptime @import(\"std\").meta.declarations(@This()).len * 4 + 20000);\n    if (!builtin.is_test) return;\n    inline for (comptime @import(\"std\").meta.declarations(@This())) |decl| {{\n        const name = if (@TypeOf(decl) == [:0]const u8) decl else decl.name;\n        _ = @field(@This(), name);\n    }}\n}}\n", .{});
+    } else {
+        ww(&file, arena, "\ntest {{\n    @setEvalBranchQuota(comptime @import(\"std\").meta.declarations(@This()).len * 4 + 20000);\n    if (!builtin.is_test) return;\n    switch (builtin.target.cpu.arch) {{\n", .{});
+        const arch_targets = [_]struct { bits: u8, tag: []const u8 }{
+            .{ .bits = lower.ARCH_X86, .tag = ".x86" },
+            .{ .bits = lower.ARCH_X64, .tag = ".x86_64" },
+            .{ .bits = lower.ARCH_ARM64, .tag = ".aarch64" },
+        };
+        for (arch_targets) |at| {
+            ww(&file, arena, "        {s} => {{\n", .{at.tag});
+            for (decl_names.items) |nm| {
+                const sk = skip_bits.get(nm) orelse 0;
+                if ((sk & at.bits) != 0) continue;
+                ww(&file, arena, "            _ = @field(@This(), \"{s}\");\n", .{zigStringInner(arena, nm)});
+            }
+            ww(&file, arena, "        }},\n", .{});
+        }
+        ww(&file, arena, "        else => {{}},\n    }}\n}}\n", .{});
+    }
 
     try writeOut(arena, io, opts.out_dir, nsi.path.file_path, file.items);
 }
@@ -1291,7 +1364,7 @@ fn emitNamespace(
 fn emitRoot(arena: std.mem.Allocator, io: std.Io, db: *lower.Db, opts: Options) !void {
     var file: std.ArrayList(u8) = .empty;
     try file.appendSlice(arena, spdx_header);
-    ww(&file, arena, "//! NOTE: this file is autogenerated by win32zig from Windows.Win32.winmd (Win32 metadata {s}), DO NOT MODIFY\n", .{opts.metadata_version});
+    ww(&file, arena, "//! NOTE: this file is autogenerated by win32zig from Win32 metadata {s}, DO NOT MODIFY\n", .{opts.metadata_version});
     ww(&file, arena, "//! Import `win32` and reach every namespace through the tree, e.g. `win32.ui.windows_and_messaging`.\n", .{});
     for (db.namespaces, 0..) |nsi, idx| {
         _ = idx;
@@ -1326,7 +1399,7 @@ pub fn generate(arena: std.mem.Allocator, io: std.Io, db: *lower.Db, opts: Optio
     const win32_dir = try std.fmt.allocPrint(arena, "{s}/win32", .{opts.out_dir});
     std.Io.Dir.cwd().deleteTree(io, win32_dir) catch {};
     // count skipped typedefs
-    for (0..db.ctx.tables.row_counts.TypeDef) |i| {
+    for (0..db.bundle.count(.TypeDef)) |i| {
         if (db.parent[i] == null and db.kind[i] == .skip) stats.skipped_types += 1;
     }
     for (db.namespaces) |*nsi| {
@@ -1357,7 +1430,9 @@ pub fn generate(arena: std.mem.Allocator, io: std.Io, db: *lower.Db, opts: Optio
 
     // generation report
     var report: std.ArrayList(u8) = .empty;
-    ww(&report, arena, "# win32zig generation report\n# winmd: Windows.Win32.winmd {s}\n# zig: {s}\n\n", .{ opts.metadata_version, opts.zig_version });
+    ww(&report, arena, "# win32zig generation report\n# metadata version: {s}\n# winmd assemblies:", .{opts.metadata_version});
+    for (opts.inputs) |inp| ww(&report, arena, " {s}", .{inp});
+    ww(&report, arena, "\n# zig: {s}\n\n", .{opts.zig_version});
     ww(&report, arena, "namespaces = {d}\n", .{db.namespaces.len});
     ww(&report, arena, "enums = {d}\n", .{stats.enums});
     ww(&report, arena, "records = {d}\n", .{stats.records});

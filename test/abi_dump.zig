@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: ISC
-// Generated-bindings side of the ABI check. tools/abi_check.py compares its output with
-// the C oracle (test/abi_oracle.c). Run from the bindings directory.
+// Layout fact list for the ABI check. tools/abi_check.py parses these S()/O() entries
+// and turns them into comptime checks against the generated bindings and C static
+// assertions against the Windows SDK headers.
 const std = @import("std");
 const win32 = @import("win32.zig");
 

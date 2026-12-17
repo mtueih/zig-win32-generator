@@ -3,7 +3,7 @@
 """Bump metadata.lock.json to the latest Microsoft.Windows.SDK.Win32Metadata release.
 
 Usage:
-  python tools/update_metadata.py            # check latest, update lock, regenerate ../win32
+  python tools/update_metadata.py            # check latest, update lock, regenerate zig-out/win32
   python tools/update_metadata.py --check    # only report; exit 2 if a newer version exists
   python tools/update_metadata.py --with-tests
   python tools/update_metadata.py --version 71.0.45-preview
@@ -73,25 +73,35 @@ def main():
     url = f"https://api.nuget.org/v3-flatcontainer/microsoft.windows.sdk.win32metadata/{target}/microsoft.windows.sdk.win32metadata.{target}.nupkg"
     data = fetch(url)
     nupkg_sha = hashlib.sha256(data).hexdigest()
-    winmd = zipfile.ZipFile(io.BytesIO(data)).read("Windows.Win32.winmd")
-    winmd_sha = hashlib.sha256(winmd).hexdigest()
-    with open(os.path.join(ROOT, "metadata", "Windows.Win32.winmd"), "wb") as f:
-        f.write(winmd)
+    z = zipfile.ZipFile(io.BytesIO(data))
+    names = sorted((n for n in z.namelist() if n.lower().endswith(".winmd")),
+                   key=lambda n: (0 if n == "Windows.Win32.winmd" else 1, n))
+    winmds = []
+    for name in names:
+        winmd = z.read(name)
+        winmd_sha = hashlib.sha256(winmd).hexdigest()
+        with open(os.path.join(ROOT, "metadata", name), "wb") as f:
+            f.write(winmd)
+        winmds.append({"name": name, "sha256": winmd_sha})
     lock["version"] = target
     lock["url"] = url
     lock["sha256_nupkg"] = nupkg_sha
-    lock["sha256_winmd"] = winmd_sha
+    lock.pop("winmd", None)
+    lock.pop("sha256_winmd", None)
+    lock["winmds"] = winmds
     with open(LOCK, "w", encoding="utf-8") as f:
         json.dump(lock, f, indent=2)
         f.write("\n")
-    print(f"downloaded {target}: nupkg sha256={nupkg_sha} winmd sha256={winmd_sha}")
+    print(f"downloaded {target}: nupkg sha256={nupkg_sha}; winmds=" +
+          ", ".join(f"{w['name']} ({w['sha256']})" for w in winmds))
 
-    p = subprocess.run([ZIG, "build", "-Doptimize=ReleaseFast", "run", "--",
-                        "metadata/Windows.Win32.winmd", "--out", os.path.join("..", "win32"), "--version", target],
+    p = subprocess.run([ZIG, "build", "-Doptimize=ReleaseFast", "run", "--"] +
+                       [os.path.join("metadata", w["name"]) for w in winmds] +
+                       ["--out", os.path.join("zig-out", "win32"), "--version", target],
                        cwd=ROOT, env=env)
     if p.returncode != 0:
         sys.exit(p.returncode)
-    print("regenerated ../win32; next: python tools/run_tests.py")
+    print("regenerated zig-out/win32 (generator-local ignored output); next: python tools/run_tests.py")
     if with_tests:
         p = subprocess.run([sys.executable, "tools/run_tests.py"], cwd=ROOT, env=env)
         sys.exit(p.returncode)
