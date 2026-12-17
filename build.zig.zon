@@ -1,7 +1,7 @@
 .{
-    .name = .win32zig,
+    .name = .win32_generator,
     .version = "0.1.0",
-    .fingerprint = 0x6d4b1b139d658a27,
+    .fingerprint = 0xeb19d4e44b21de3c,
     .minimum_zig_version = "0.17.1",
     .dependencies = .{},
     .paths = .{
