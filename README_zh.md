@@ -1,8 +1,8 @@
 <div align="right"><a href="README.md">English</a> | <strong>简体中文</strong></div>
 
-# win32zig
+# win32-zig-generator
 
-把 Microsoft Win32 元数据（`Windows.Win32.winmd` 与 `Microsoft.Direct3D.D3D12.winmd`）生成按命名空间切分的 Zig 绑定。ECMA-335 解析由 `src/winmd.zig` 自研实现，没有第三方解析器依赖。本项目只负责生成；分发由独立的 `win32` 仓库承担，它托管生成的快照。
+把 Microsoft Win32 元数据（`Windows.Win32.winmd` 与 `Microsoft.Direct3D.D3D12.winmd`）生成按命名空间切分的 Zig 绑定。ECMA-335 解析由 `src/winmd.zig` 自研实现，没有第三方解析器依赖。本项目只负责生成；分发由独立的 `win32-zig` 仓库承担，它托管生成的快照。
 
 ## 使用
 
@@ -17,7 +17,7 @@ python tools/update_metadata.py --check
 
 ## 版本策略
 
-- `win32zig` 与分发仓库 `win32` 都只跟随最新稳定版 Zig（锁定在 `zig-version.txt`），不再维护按 Zig 版本切分的快照。
+- `win32-zig-generator` 与分发仓库 `win32-zig` 都只跟随最新稳定版 Zig（锁定在 `zig-version.txt`），不再维护按 Zig 版本切分的快照。
 - `metadata.lock.json` 锁定 Win32 元数据版本，生成产物在 `GENERATION_REPORT.txt` 中记录该版本。
 
 ## 命名与元数据忠实度
