@@ -21,7 +21,7 @@ jobs:
         with:
           version: ${{ steps.zv.outputs.version }}
       - name: Fetch pinned metadata
-        run: python tools/fetch_metadata.py
+        run: python tools/win32metadata.py fetch
       - name: Full self-contained verification
         run: python tools/run_tests.py --determinism
 
@@ -33,5 +33,5 @@ jobs:
       - name: Check for newer win32metadata
         shell: pwsh
         run: |
-          python tools/update_metadata.py --check
+          python tools/win32metadata.py check
           if ($LASTEXITCODE -eq 2) { Write-Error "newer win32metadata available"; exit 2 }

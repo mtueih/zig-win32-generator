@@ -59,7 +59,11 @@ pub fn build(b: *std.Build) void {
     const verify_step = b.step("verify", "Full self-contained verification including determinism");
     verify_step.dependOn(&verify_cmd.step);
 
-    const update = b.addSystemCommand(&.{ "python", "tools/update_metadata.py" });
-    const update_step = b.step("update", "Bump metadata.lock.json to the latest win32metadata and regenerate");
-    update_step.dependOn(&update.step);
+    const fetch_meta = b.addSystemCommand(&.{ "python", "tools/win32metadata.py", "fetch" });
+    const fetch_meta_step = b.step("fetch-metadata", "Fetch the pinned win32metadata release");
+    fetch_meta_step.dependOn(&fetch_meta.step);
+
+    const check_meta = b.addSystemCommand(&.{ "python", "tools/win32metadata.py", "check" });
+    const check_meta_step = b.step("check-metadata", "Check GitHub for a newer win32metadata release");
+    check_meta_step.dependOn(&check_meta.step);
 }

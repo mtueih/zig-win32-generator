@@ -13,6 +13,9 @@ import subprocess
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(ROOT, "tools"))
+from win32metadata import VERSION as METADATA_VERSION
+
 BINDINGS = os.path.join(ROOT, "zig-out", "win32")
 WINMDS = ["metadata/Windows.Win32.winmd", "metadata/Microsoft.Direct3D.D3D12.winmd"]
 ZIG = os.environ.get("ZIG", "zig")
@@ -30,7 +33,7 @@ def run(cmd, cwd=ROOT):
 
 def generate(out_dir):
     run([ZIG, "build", "-Doptimize=ReleaseFast", "run", "--", *WINMDS,
-         "--out", out_dir, "--version", "71.0.45-preview"])
+         "--out", out_dir, "--version", METADATA_VERSION])
 
 
 def compare_dirs(a, b):

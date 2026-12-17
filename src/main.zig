@@ -22,7 +22,7 @@ pub fn main(init: std.process.Init.Minimal) !void {
     _ = it.skip();
     var winmds: std.ArrayList([]const u8) = .empty;
     var out_dir: []const u8 = "zig-out/win32";
-    var version: []const u8 = "71.0.45-preview";
+    var version: ?[]const u8 = null;
     var find_name: ?[]const u8 = null;
     while (it.next()) |arg| {
         if (std.mem.eql(u8, arg, "--out")) {
@@ -41,9 +41,13 @@ pub fn main(init: std.process.Init.Minimal) !void {
         }
     }
     if (winmds.items.len == 0) {
-        std.debug.print("usage: win32zig <winmd-path>... [--out <dir>] [--version <metadata-version>] [--find <TypeName>]\n" ++
+        std.debug.print("usage: win32zig <winmd-path>... --version <metadata-version> [--out <dir>] [--find <TypeName>]\n" ++
             "  pass every assembly of the metadata package (Windows.Win32.winmd first)\n" ++
             "  default --out is zig-out/win32 (generator-local output)\n", .{});
+        std.process.exit(1);
+    }
+    if (version == null and find_name == null) {
+        std.debug.print("win32zig: --version <metadata-version> is required\n", .{});
         std.process.exit(1);
     }
 
@@ -67,7 +71,7 @@ pub fn main(init: std.process.Init.Minimal) !void {
     const zig_version = std.mem.trim(u8, zig_version_raw, " \r\n\t");
     const opts: emit.Options = .{
         .out_dir = out_dir,
-        .metadata_version = version,
+        .metadata_version = version orelse "unknown",
         .zig_version = zig_version,
         .runtime_file = "runtime/zig.zig",
         .template_dir = "templates",
