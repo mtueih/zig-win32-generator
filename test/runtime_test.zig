@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: ISC
 // Windows x86_64 runtime smoke test for the generated bindings.
-// Run from the bindings directory (see tools/run_tests.py).
+// Run from the generated package's src directory (see tools/Invoke-Tests.ps1).
 const std = @import("std");
-const win32 = @import("win32.zig");
+const win32 = @import("root.zig");
 
 pub fn main() !void {
     const pid = win32.system.threading.GetCurrentProcessId();

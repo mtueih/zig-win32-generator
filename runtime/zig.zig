@@ -61,10 +61,9 @@ pub fn typedConst(comptime T: type, comptime value: anytype) T {
         },
         .int => |info| {
             if (value < 0) {
-                const U = std.meta.Int(.unsigned, info.bits);
-                const mask: u128 = (@as(u128, 1) << @intCast(info.bits)) - 1;
-                const v128: i128 = value;
-                return @bitCast(@as(U, @intCast(@as(u128, @bitCast(v128)) & mask)));
+                const Signed = @Int(.signed, info.bits);
+                const v: Signed = @intCast(value);
+                return @bitCast(v);
             }
             return @intCast(value);
         },

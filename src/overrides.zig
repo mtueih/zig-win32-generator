@@ -64,3 +64,31 @@ pub fn callconvFromImplMap(cc_raw: u3) []const u8 {
         else => ".winapi", // platform_api / stdcall / thiscall / fastcall
     };
 }
+
+/// Explicit, audited projections for external WinRT types that are not emitted
+/// by this package. This is intentionally a closed list: any other unresolved
+/// named type is a generation error.
+pub fn externalProjection(ns: []const u8, name: []const u8) bool {
+    const entries = [_][2][]const u8{
+        .{ "Windows.System", "DispatcherQueueController" },
+        .{ "Windows.UI.Composition", "ICompositionSurface" },
+        .{ "Windows.UI.Composition", "CompositionGraphicsDevice" },
+        .{ "Windows.UI.Composition", "CompositionTexture" },
+        .{ "Windows.UI.Composition", "CompositionCapabilities" },
+        .{ "Windows.UI.Composition.Desktop", "DesktopWindowTarget" },
+        .{ "Windows.Foundation", "IPropertyValue" },
+        .{ "Windows.Graphics.Effects", "IGraphicsEffectSource" },
+        .{ "Windows.Foundation.Collections", "IPropertySet" },
+        .{ "Windows.Storage.Streams", "IPropertySetSerializer" },
+    };
+    for (entries) |e| {
+        if (std.mem.eql(u8, ns, e[0]) and std.mem.eql(u8, name, e[1])) return true;
+    }
+    return false;
+}
+
+test "external projection is closed" {
+    try std.testing.expect(externalProjection("Windows.Foundation", "IPropertyValue"));
+    try std.testing.expect(!externalProjection("Windows.Foundation", "IUnknown"));
+    try std.testing.expect(!externalProjection("Windows.Win32.Foundation", "IPropertyValue"));
+}

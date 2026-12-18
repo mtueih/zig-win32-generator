@@ -7,9 +7,12 @@
     .paths = .{
         "build.zig",
         "build.zig.zon",
+        "versions.json",
+        "global.json",
         "src",
         "runtime",
-        "templates",
+        "exporter",
+        "packaging",
         "tools",
         "test",
     },

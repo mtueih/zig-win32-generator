@@ -58,7 +58,7 @@ pub const NamespacePath = struct {
     rel: []const u8,
     /// snake_case segments, e.g. ["ui", "windows_and_messaging"].
     segs: []const []const u8,
-    /// Path relative to the bindings root, e.g. "win32/ui/windows_and_messaging.zig".
+    /// Path relative to the library root, e.g. "src/win32/ui/windows_and_messaging.zig".
     file_path: []const u8,
     /// Import alias-style CamelCase of original segments, e.g. "SystemDiagnosticsDebug".
     alias: []const u8,
@@ -78,7 +78,7 @@ pub fn namespacePath(arena: std.mem.Allocator, full: []const u8) NamespacePath {
         alias.appendSlice(arena, seg) catch @panic("oom");
     }
     var path: std.ArrayList(u8) = .empty;
-    path.appendSlice(arena, "win32") catch @panic("oom");
+    path.appendSlice(arena, "src/win32") catch @panic("oom");
     for (segs.items) |s| {
         path.append(arena, '/') catch @panic("oom");
         path.appendSlice(arena, s) catch @panic("oom");
@@ -91,8 +91,9 @@ pub fn namespacePath(arena: std.mem.Allocator, full: []const u8) NamespacePath {
 pub fn relativeImport(arena: std.mem.Allocator, from_file: []const u8, to_file: []const u8) []const u8 {
     var from_dirs: std.ArrayList([]const u8) = .empty;
     var fit = std.mem.splitScalar(u8, from_file, '/');
-    _ = fit.next(); // drop file name
-    while (fit.next()) |d| from_dirs.append(arena, d) catch @panic("oom");
+    var from_parts: std.ArrayList([]const u8) = .empty;
+    while (fit.next()) |d| from_parts.append(arena, d) catch @panic("oom");
+    for (from_parts.items[0 .. from_parts.items.len - 1]) |d| from_dirs.append(arena, d) catch @panic("oom");
     var to_parts: std.ArrayList([]const u8) = .empty;
     var tit = std.mem.splitScalar(u8, to_file, '/');
     while (tit.next()) |p| to_parts.append(arena, p) catch @panic("oom");

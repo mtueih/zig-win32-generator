@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: ISC
-// Layout fact list for the ABI check. tools/abi_check.py parses these S()/O() entries
+// Layout fact list for the ABI check. tools/Test-Abi.ps1 parses these S()/O() entries
 // and turns them into comptime checks against the generated bindings and C static
 // assertions against the Windows SDK headers.
 const std = @import("std");
-const win32 = @import("win32.zig");
+const win32 = @import("root.zig");
 
 fn S(comptime name: []const u8, comptime T: type) void {
     std.debug.print("size {s} {d} {d}\n", .{ name, @sizeOf(T), @alignOf(T) });

@@ -1,23 +1,24 @@
 // SPDX-License-Identifier: ISC
 const std = @import("std");
-const winmd = @import("winmd");
 const md = @import("md.zig");
-const attr = @import("attr.zig");
-const sig = @import("sig.zig");
+const ir = @import("ir.zig");
 const naming = @import("naming.zig");
 const overrides = @import("overrides.zig");
 const lower = @import("lower.zig");
 const zigtype = @import("zigtype.zig");
 
 const spdx_header = "// SPDX-License-Identifier: ISC\n";
+const FIELD_ATTRIBUTE_LITERAL: u32 = 0x00000040;
+const FIELD_ATTRIBUTE_STATIC: u32 = 0x00000010;
+const TYPE_ATTRIBUTE_EXPLICIT_LAYOUT: u32 = 0x00000010;
+const METHOD_ATTRIBUTE_PINVOKE_IMPL: u32 = 0x00002000;
 
 pub const Options = struct {
     out_dir: []const u8,
-    metadata_version: []const u8,
-    zig_version: []const u8,
-    runtime_file: []const u8,
-    template_dir: []const u8,
-    inputs: []const []const u8 = &.{},
+    metadata_version: []const u8 = "unknown",
+    api_report: ?[]const u8 = null,
+    generation_report: ?[]const u8 = null,
+    runtime_file: []const u8 = "runtime/zig.zig",
 };
 
 pub const Stats = struct {
@@ -60,7 +61,8 @@ fn signExtend(raw: u64, bits: u32) i64 {
     return v >> shift;
 }
 
-fn primIntInfo(p: sig.Prim) ?struct { signed: bool, bits: u32 } {
+fn primIntInfo(code: u8) ?struct { signed: bool, bits: u32 } {
+    const p = std.enums.fromInt(ir.Prim, code) orelse return null;
     return switch (p) {
         .i1 => .{ .signed = true, .bits = 8 },
         .u1 => .{ .signed = false, .bits = 8 },
@@ -75,27 +77,26 @@ fn primIntInfo(p: sig.Prim) ?struct { signed: bool, bits: u32 } {
     };
 }
 
-fn unwrapCmod(t: *const sig.Type) *const sig.Type {
-    var p = t;
-    while (p.* == .cmod) p = p.cmod.child;
-    return p;
+fn unwrapCmod(t: *const ir.Type) *const ir.Type {
+    return ir.unwrapModified(t);
 }
 
-fn naturalAlign(db: *const lower.Db, t_in: *const sig.Type, depth: u32) u32 {
+fn naturalAlign(db: *const lower.Db, t_in: *const ir.Type, depth: u32) u32 {
     if (depth > 40) return 8;
     const t = unwrapCmod(t_in);
     switch (t.*) {
-        .prim => |p| return switch (p) {
+        .primitive => |p| return switch (std.enums.fromInt(ir.Prim, p.code) orelse return 8) {
             .void_, .boolean, .i1, .u1 => 1,
             .char, .i2, .u2 => 2,
             .i4, .u4, .r4 => 4,
             .i8, .u8, .r8 => 8,
             .intptr, .uintptr, .string, .object, .typedref => 8,
         },
-        .ptr, .byref, .szarray, .fnptr => return 8,
-        .array => |a| return naturalAlign(db, a.child, depth + 1),
-        .cmod => return naturalAlign(db, t.cmod.child, depth + 1),
-        .named => |n| {
+        .pointer, .byref, .szarray, .functionPointer, .pinned => return 8,
+        .array => |a| return naturalAlign(db, a.element, depth + 1),
+        .modified => |m| return naturalAlign(db, m.unmodified, depth + 1),
+        .typedef, .typeref, .typespec => {
+            const n = db.bundle.nameOfType(t);
             if (overrides.redirect(n.ns, n.name)) |r| {
                 if (r.kind != .native) return 8;
                 const txt = r.text;
@@ -123,6 +124,9 @@ fn naturalAlign(db: *const lower.Db, t_in: *const sig.Type, depth: u32) u32 {
                 .skip => 8,
             };
         },
+        .genericInst => |g| return naturalAlign(db, g.generic, depth + 1),
+        .genericTypeParam, .genericMethodParam => return 8,
+        .serializedType => return 8,
     }
 }
 
@@ -131,11 +135,9 @@ fn recordAlign(db: *const lower.Db, td: u32, depth: u32) u32 {
     const fr = db.fieldsOf(td);
     var fi = fr.start;
     while (fi < fr.limit) : (fi += 1) {
-        const ctx = db.ctxOf(.Field, fi);
         const f = db.rowAt(.Field, fi);
-        if (f.attributes.literal or f.attributes.static) continue;
-        const t = sig.decodeField(db.arena, ctx, ctx.blob(f.signature)) catch continue;
-        const a = naturalAlign(db, t, depth + 1);
+        if ((f.uint("attributes") & (FIELD_ATTRIBUTE_LITERAL | FIELD_ATTRIBUTE_STATIC)) != 0) continue;
+        const a = naturalAlign(db, f.typeNode("signature"), depth + 1);
         if (a > max_align) max_align = a;
     }
     if (db.pack_map.get(td)) |pack| {
@@ -144,14 +146,13 @@ fn recordAlign(db: *const lower.Db, td: u32, depth: u32) u32 {
     return max_align;
 }
 
-fn typedefUnderlying(db: *const lower.Db, td: u32) ?*sig.Type {
+fn typedefUnderlying(db: *const lower.Db, td: u32) ?*ir.Type {
     const fr = db.fieldsOf(td);
     var fi = fr.start;
     while (fi < fr.limit) : (fi += 1) {
-        const ctx = db.ctxOf(.Field, fi);
         const f = db.rowAt(.Field, fi);
-        if (f.attributes.literal or f.attributes.static) continue;
-        return sig.decodeField(db.arena, ctx, ctx.blob(f.signature)) catch null;
+        if ((f.uint("attributes") & (FIELD_ATTRIBUTE_LITERAL | FIELD_ATTRIBUTE_STATIC)) != 0) continue;
+        return f.typeNode("signature");
     }
     return null;
 }
@@ -165,14 +166,14 @@ fn enumInfoFor(db: *const lower.Db, td: u32) !StructEnumInfo {
     var members: std.ArrayList(EnumMember) = .empty;
     var fi = fr.start;
     while (fi < fr.limit) : (fi += 1) {
-        const ctx = db.ctxOf(.Field, fi);
         const f = db.rowAt(.Field, fi);
-        const fname = ctx.str(f.name);
-        if (std.mem.eql(u8, fname, "value__") and !f.attributes.literal) {
-            const t = sig.decodeField(arena, ctx, ctx.blob(f.signature)) catch continue;
+        const fname = f.str("name");
+        const literal = (f.uint("attributes") & FIELD_ATTRIBUTE_LITERAL) != 0;
+        if (std.mem.eql(u8, fname, "value__") and !literal) {
+            const t = unwrapCmod(f.typeNode("signature"));
             const u = unwrapCmod(t);
-            if (u.* == .prim) {
-                if (primIntInfo(u.prim)) |ii| {
+            if (u.* == .primitive) {
+                if (primIntInfo(u.primitive.code)) |ii| {
                     bits = ii.bits;
                     signed = ii.signed;
                     has_value_field = true;
@@ -180,18 +181,21 @@ fn enumInfoFor(db: *const lower.Db, td: u32) !StructEnumInfo {
             }
             continue;
         }
-        if (!f.attributes.literal) continue;
+        if (!literal) continue;
         if (std.mem.eql(u8, fname, "value__")) continue;
-        const cidx = db.const_map.get(md.parentKey(@intCast(0), fi)) orelse continue;
-        const cctx = db.ctxOf(.Constant, cidx);
+        const cidx = db.const_map.get(md.parentKey(@intFromEnum(ir.Table.Field), fi)) orelse continue;
         const c = db.rowAt(.Constant, cidx);
-        const vb = cctx.blob(c.value);
-        const raw = lower.readConstUnsigned(vb);
-        const nbits: u32 = if (vb.len > 0) @intCast(vb.len * 8) else bits;
+        const value = c.valueNode("value");
+        const raw = md.constUnsigned(value);
+        const nbits: u32 = switch (value.tag) {
+            .int => if (value.int.width > 0) value.int.width else bits,
+            .char => 16,
+            else => bits,
+        };
         const val: i128 = if (signed) @as(i128, signExtend(raw, nbits)) else @as(i128, raw);
         try members.append(arena, .{ .name = fname, .value = val });
     }
-    const is_flags = db.attrs.has(.TypeDef, td, "Flags");
+    const is_flags = db.attrs.has(@intFromEnum(ir.Table.TypeDef), td, "Flags");
     var packed_flags = is_flags and members.items.len > 0 and members.items.len <= bits;
     if (packed_flags) {
         var used: u128 = 0;
@@ -371,10 +375,9 @@ fn emitRecord(
     stats: *Stats,
 ) void {
     const arena = db.arena;
-    const ctx = db.ctxOf(.TypeDef, td);
     stats.records += 1;
     const row = db.rowAt(.TypeDef, td);
-    var is_union = row.attributes.layout == .explicit;
+    var is_union = (row.uint("attributes") & TYPE_ATTRIBUTE_EXPLICIT_LAYOUT) != 0;
     const fr = db.fieldsOf(td);
     var field_count: u32 = 0;
     {
@@ -384,7 +387,7 @@ fn emitRecord(
                 is_union = true;
             }
             const f0 = db.rowAt(.Field, fi0);
-            if (!(f0.attributes.literal or f0.attributes.static)) field_count += 1;
+            if ((f0.uint("attributes") & (FIELD_ATTRIBUTE_LITERAL | FIELD_ATTRIBUTE_STATIC)) == 0) field_count += 1;
         }
     }
     const kids = db.children[td];
@@ -400,15 +403,10 @@ fn emitRecord(
     var fi = fr.start;
     while (fi < fr.limit) : (fi += 1) {
         const f = db.rowAt(.Field, fi);
-        if (f.attributes.literal or f.attributes.static) continue;
-        const fname = naming.ident(arena, ctx.str(f.name));
-        const t = sig.decodeField(arena, ctx, ctx.blob(f.signature)) catch {
-            stats.warnings += 1;
-            if (stats.warnings <= 40) db.diag.print(arena, "warning: cannot decode field {s}.{s} (sig {x})\n", .{ db.full[td], ctx.str(f.name), ctx.blob(f.signature) }) catch {};
-            ww(buf, arena, "{s}    {s}: u8,\n", .{ indent, fname });
-            continue;
-        };
-        const fconst = db.attrs.has(.Field, fi, "Const");
+        if ((f.uint("attributes") & (FIELD_ATTRIBUTE_LITERAL | FIELD_ATTRIBUTE_STATIC)) != 0) continue;
+        const fname = naming.ident(arena, f.str("name"));
+        const t = f.typeNode("signature");
+        const fconst = db.attrs.has(@intFromEnum(ir.Table.Field), fi, "Const");
         const text = r.render(t, fconst, false);
         if (pack == 1 or pack == 2 or pack == 4) {
             const nat = naturalAlign(db, t, 0);
@@ -440,10 +438,9 @@ fn emitDelegate(
     stats: *Stats,
 ) void {
     const arena = db.arena;
-    const ctx = db.ctxOf(.TypeDef, td);
     stats.delegates += 1;
     var cc: []const u8 = ".winapi";
-    if (db.attrs.find(.TypeDef, td, "UnmanagedFunctionPointer")) |a| {
+    if (db.attrs.find(@intFromEnum(ir.Table.TypeDef), td, "UnmanagedFunctionPointer")) |a| {
         if (a.fixed.len > 0) cc = overrides.callconvFromUnmanagedAttr(a.fixed[0].asUint());
     }
     const mr = db.methodsOf(td);
@@ -451,7 +448,7 @@ fn emitDelegate(
     var mi = mr.start;
     while (mi < mr.limit) : (mi += 1) {
         const m = db.rowAt(.MethodDef, mi);
-        if (std.mem.eql(u8, ctx.str(m.name), "Invoke")) {
+        if (std.mem.eql(u8, m.str("name"), "Invoke")) {
             invoke_idx = @intCast(mi);
             break;
         }
@@ -462,17 +459,13 @@ fn emitDelegate(
         return;
     };
     const m = db.rowAt(.MethodDef, idx);
-    const ms = sig.decodeMethod(arena, ctx, ctx.blob(m.signature)) catch {
-        ww(buf, arena, "{s}{s}{s} = *const fn() callconv(.winapi) void;\n", .{ indent, prefix, name });
-        stats.warnings += 1;
-        return;
-    };
-    if (ms.vararg) cc = ".c";
+    const ms = m.methodSig("signature");
+    if (ms.vararg()) cc = ".c";
     // param rows by sequence
     const pr = db.paramsOf(idx);
     var out: std.ArrayList(u8) = .empty;
     var used: std.StringHashMapUnmanaged(void) = .{};
-    for (ms.params, 0..) |pt, i| {
+    for (ms.parameter_types, 0..) |pt, i| {
         if (i > 0) out.appendSlice(arena, ", ") catch @panic("oom");
         const seq: u32 = @intCast(i + 1);
         var pname: []const u8 = "";
@@ -480,9 +473,9 @@ fn emitDelegate(
         var pi = pr.start;
         while (pi < pr.limit) : (pi += 1) {
             const prow = db.rowAt(.Param, pi);
-            if (prow.sequence == seq) {
-                pname = ctx.str(prow.name);
-                is_const = db.attrs.has(.Param, pi, "Const");
+            if (prow.uint("sequence") == seq) {
+                pname = prow.str("name");
+                is_const = db.attrs.has(@intFromEnum(ir.Table.Param), pi, "Const");
                 break;
             }
         }
@@ -490,9 +483,9 @@ fn emitDelegate(
         const text = r.render(pt, is_const, false);
         out.print(arena, "{s}: {s}", .{ fixed_name, text }) catch @panic("oom");
     }
-    const ret = r.render(ms.ret, false, false);
-    if (ms.vararg) {
-        if (ms.params.len > 0) out.appendSlice(arena, ", ...") catch @panic("oom") else out.appendSlice(arena, "...") catch @panic("oom");
+    const ret = r.render(ms.return_type, false, false);
+    if (ms.vararg()) {
+        if (ms.parameter_types.len > 0) out.appendSlice(arena, ", ...") catch @panic("oom") else out.appendSlice(arena, "...") catch @panic("oom");
     }
     ww(buf, arena, "{s}{s}{s} = *const fn({s}) callconv({s}) {s};\n", .{ indent, prefix, name, out.items, cc, ret });
 }
@@ -518,7 +511,12 @@ fn uniqueParamName(arena: std.mem.Allocator, raw: []const u8, seq: u32, used: *s
     return naming.ident(arena, candidate);
 }
 
-fn guidString(arena: std.mem.Allocator, fixed: []const attr.Value) []const u8 {
+fn guidString(arena: std.mem.Allocator, fixed: []const ir.AttrValue) []const u8 {
+    if (fixed.len == 1) {
+        if (fixed[0] == .string) {
+            if (fixed[0].string) |s| return s;
+        }
+    }
     const d1: u32 = @truncate(fixed[0].asUint());
     const d2: u16 = @truncate(fixed[1].asUint());
     const d3: u16 = @truncate(fixed[2].asUint());
@@ -550,12 +548,11 @@ fn emitCom(
     stats: *Stats,
 ) void {
     const arena = db.arena;
-    const ctx = db.ctxOf(.TypeDef, td);
     stats.coms += 1;
     const inner = std.fmt.allocPrint(arena, "{s}    ", .{indent}) catch @panic("oom");
 
     // IID
-    if (db.attrs.find(.TypeDef, td, "Guid")) |ga| {
+    if (db.attrs.find(@intFromEnum(ir.Table.TypeDef), td, "Guid")) |ga| {
         if (ga.fixed.len >= 11) {
             r.uses_runtime = true;
             const g = guidString(arena, ga.fixed);
@@ -572,7 +569,7 @@ fn emitCom(
         var mi0 = mr0.start;
         while (mi0 < mr0.limit) : (mi0 += 1) {
             const m0 = db.rowAt(.MethodDef, mi0);
-            const raw0 = ctx.str(m0.name);
+            const raw0 = m0.str("name");
             if (raw0.len == 0 or raw0[0] == '.') continue;
             var cand: []const u8 = raw0;
             var n: u32 = 2;
@@ -596,33 +593,30 @@ fn emitCom(
     var mi = mr.start;
     while (mi < mr.limit) : (mi += 1) {
         const m = db.rowAt(.MethodDef, mi);
-        const mname_raw = ctx.str(m.name);
+        const mname_raw = m.str("name");
         if (mname_raw.len == 0 or mname_raw[0] == '.') continue;
-        const ms = sig.decodeMethod(arena, ctx, ctx.blob(m.signature)) catch {
-            stats.warnings += 1;
-            continue;
-        };
+        const ms = m.methodSig("signature");
         const mname = zig_method_names.get(@intCast(mi)) orelse continue;
         ww(buf, arena, "{s}    {s}: *const fn(*const {s}", .{ inner, mname, name });
         const pr = db.paramsOf(@intCast(mi));
         var i: usize = 0;
-        while (i < ms.params.len) : (i += 1) {
+        while (i < ms.parameter_types.len) : (i += 1) {
             const seq: u32 = @intCast(i + 1);
             var is_const = false;
             var pi = pr.start;
             while (pi < pr.limit) : (pi += 1) {
                 const prow = db.rowAt(.Param, pi);
-                if (prow.sequence == seq) {
-                    is_const = db.attrs.has(.Param, pi, "Const");
+                if (prow.uint("sequence") == seq) {
+                    is_const = db.attrs.has(@intFromEnum(ir.Table.Param), pi, "Const");
                     break;
                 }
             }
-            ww(buf, arena, ", {s}", .{r.render(ms.params[i], is_const, false)});
+            ww(buf, arena, ", {s}", .{r.render(ms.parameter_types[i], is_const, false)});
         }
-        const ret = r.render(ms.ret, false, false);
+        const ret = r.render(ms.return_type, false, false);
         ww(buf, arena, ") callconv(.winapi) {s},\n", .{ret});
     }
-    if (base_decl == null and mr.count() == 0) {
+    if (base_decl == null and mr.limit == mr.start) {
         ww(buf, arena, "{s}    _placeholder: u8,\n", .{inner});
     }
     ww(buf, arena, "{s}}};\n", .{inner});
@@ -637,41 +631,41 @@ fn emitCom(
     {
         var mi2 = mr.start;
         while (mi2 < mr.limit) : (mi2 += 1) {
-            const raw2 = ctx.str(db.rowAt(.MethodDef, mi2).name);
+            const raw2 = db.rowAt(.MethodDef, mi2).str("name");
             if (raw2.len > 0) com_avoid.put(arena, raw2, {}) catch @panic("oom");
         }
     }
     mi = mr.start;
     while (mi < mr.limit) : (mi += 1) {
         const m = db.rowAt(.MethodDef, mi);
-        const mname_raw = ctx.str(m.name);
+        const mname_raw = m.str("name");
         if (mname_raw.len == 0 or mname_raw[0] == '.') continue;
-        const ms = sig.decodeMethod(arena, ctx, ctx.blob(m.signature)) catch continue;
+        const ms = m.methodSig("signature");
         const mname = zig_method_names.get(@intCast(mi)) orelse continue;
         const pr = db.paramsOf(@intCast(mi));
         var params: std.ArrayList(u8) = .empty;
         var args: std.ArrayList(u8) = .empty;
         var used: std.StringHashMapUnmanaged(void) = .{};
         var i: usize = 0;
-        while (i < ms.params.len) : (i += 1) {
+        while (i < ms.parameter_types.len) : (i += 1) {
             const seq: u32 = @intCast(i + 1);
             var pname: []const u8 = "";
             var is_const = false;
             var pi = pr.start;
             while (pi < pr.limit) : (pi += 1) {
                 const prow = db.rowAt(.Param, pi);
-                if (prow.sequence == seq) {
-                    pname = ctx.str(prow.name);
-                    is_const = db.attrs.has(.Param, pi, "Const");
+                if (prow.uint("sequence") == seq) {
+                    pname = prow.str("name");
+                    is_const = db.attrs.has(@intFromEnum(ir.Table.Param), pi, "Const");
                     break;
                 }
             }
             const fixed_name = uniqueParamName(arena, pname, seq, &used, mname_raw, &com_avoid);
-            const text = r.render(ms.params[i], is_const, false);
+            const text = r.render(ms.parameter_types[i], is_const, false);
             params.print(arena, ", {s}: {s}", .{ fixed_name, text }) catch @panic("oom");
             args.print(arena, ", {s}", .{fixed_name}) catch @panic("oom");
         }
-        const ret = r.render(ms.ret, false, false);
+        const ret = r.render(ms.return_type, false, false);
         ww(buf, arena, "{s}pub fn {s}(self: *const {s}{s}) callconv(.@\"inline\") {s} {{\n", .{ inner, mname, name, params.items, ret });
         ww(buf, arena, "{s}    return self.vtable.{s}(self{s});\n", .{ inner, mname, args.items });
         ww(buf, arena, "{s}}}\n", .{inner});
@@ -686,24 +680,18 @@ fn emitCom(
 
 fn emitFunction(r: *zigtype.Renderer, db: *lower.Db, mi: u32, buf: *std.ArrayList(u8), stats: *Stats, decl_name: []const u8, prefix: []const u8) void {
     const arena = db.arena;
-    const ctx = db.ctxOf(.MethodDef, mi);
     const m = db.rowAt(.MethodDef, mi);
-    const mname_raw = ctx.str(m.name);
+    const mname_raw = m.str("name");
     const im_idx = db.impl_map.get(mi) orelse return;
-    const imctx = db.ctxOf(.ImplMap, im_idx);
     const im = db.rowAt(.ImplMap, im_idx);
-    const ms = sig.decodeMethod(arena, ctx, ctx.blob(m.signature)) catch {
-        stats.warnings += 1;
-        db.diag.print(arena, "warning: cannot decode method {s} (sig {x})\n", .{ mname_raw, ctx.blob(m.signature) }) catch {};
-        return;
-    };
-    const module_name = if (im.import_scope.asIndex()) |si| imctx.str(imctx.tables.row(.ModuleRef, @intCast(si)).name) else "";
+    const ms = m.methodSig("signature");
+    const module_name = if (db.bundle.globalHandle(im.handle("importScope"))) |sid| db.bundle.row(.ModuleRef, sid).str("name") else "";
     const lib = libName(arena, module_name);
-    const entry = imctx.str(im.import_name);
-    var cc = overrides.callconvFromImplMap(@intFromEnum(im.flags.call_conv));
+    const entry = im.str("importName");
+    var cc = overrides.callconvFromImplMap(@intCast(im.uint("attributes") & 7));
     // x86 stdcall cannot carry a variable argument list. `.c` maps to cdecl on
     // x86 and to the native ABI on x86_64/aarch64, so it is correct everywhere.
-    if (ms.vararg) cc = ".c";
+    if (ms.vararg()) cc = ".c";
     const mname = naming.ident(arena, decl_name);
 
     const pr = db.paramsOf(mi);
@@ -711,40 +699,37 @@ fn emitFunction(r: *zigtype.Renderer, db: *lower.Db, mi: u32, buf: *std.ArrayLis
     var types_only: std.ArrayList(u8) = .empty;
     var used: std.StringHashMapUnmanaged(void) = .{};
     var i: usize = 0;
-    while (i < ms.params.len) : (i += 1) {
+    while (i < ms.parameter_types.len) : (i += 1) {
         const seq: u32 = @intCast(i + 1);
         var pname: []const u8 = "";
         var is_const = false;
         var pi = pr.start;
         while (pi < pr.limit) : (pi += 1) {
             const prow = db.rowAt(.Param, pi);
-            if (prow.sequence == seq) {
-                pname = ctx.str(prow.name);
-                is_const = db.attrs.has(.Param, pi, "Const");
+            if (prow.uint("sequence") == seq) {
+                pname = prow.str("name");
+                is_const = db.attrs.has(@intFromEnum(ir.Table.Param), pi, "Const");
                 break;
             }
         }
-        const text = r.render(ms.params[i], is_const, false);
+        const text = r.render(ms.parameter_types[i], is_const, false);
         if (i > 0) {
             types_only.appendSlice(arena, ", ") catch @panic("oom");
         }
         types_only.appendSlice(arena, text) catch @panic("oom");
-        if (ms.vararg and i + 1 == ms.params.len) {
-            // handled below
-        }
         const fixed_name = uniqueParamName(arena, pname, seq, &used, mname_raw, r.avoid);
         params.print(arena, "{s}: {s}", .{ fixed_name, text }) catch @panic("oom");
-        if (i + 1 < ms.params.len) params.appendSlice(arena, ", ") catch @panic("oom");
+        if (i + 1 < ms.parameter_types.len) params.appendSlice(arena, ", ") catch @panic("oom");
     }
-    if (ms.vararg) {
-        if (ms.params.len > 0) {
+    if (ms.vararg()) {
+        if (ms.parameter_types.len > 0) {
             params.appendSlice(arena, ", ...") catch @panic("oom");
             types_only.appendSlice(arena, ", ...") catch @panic("oom");
         } else {
             params.appendSlice(arena, "...") catch @panic("oom");
         }
     }
-    const ret = r.render(ms.ret, false, false);
+    const ret = r.render(ms.return_type, false, false);
     stats.functions += 1;
     if (std.mem.eql(u8, entry, decl_name)) {
         ww(buf, arena, "{s}extern \"{s}\" fn {s}({s}) callconv({s}) {s};\n", .{ prefix, lib, mname, params.items, cc, ret });
@@ -767,155 +752,154 @@ fn libName(arena: std.mem.Allocator, module_name: []const u8) []const u8 {
 
 const ConstLine = struct { name: []const u8, raw_name: []const u8, key: []const u8, code: []const u8 };
 
-fn renderConstantLine(r: *zigtype.Renderer, db: *lower.Db, fi: u32, field_sig_t: *const sig.Type, name_override: ?[]const u8) ?ConstLine {
+fn constWidthBits(v: *const ir.ValueNode, fallback: u32) u32 {
+    return switch (v.tag) {
+        .int => v.int.width,
+        .float => v.float.width,
+        else => fallback,
+    };
+}
+
+fn constSigned(v: *const ir.ValueNode, default: bool) bool {
+    return switch (v.tag) {
+        .int => v.int.signed,
+        .enum_ => if (v.enum_) |e| constSigned(e.value, default) else default,
+        .boxed => if (v.boxed_value) |inner| constSigned(inner, default) else default,
+        else => default,
+    };
+}
+
+fn stringLiteral(arena: std.mem.Allocator, s: []const u8) []const u8 {
+    return std.fmt.allocPrint(arena, "\"{s}\"", .{zigStringInner(arena, s)}) catch @panic("oom");
+}
+
+fn renderConstantLine(r: *zigtype.Renderer, db: *lower.Db, fi: u32, field_type: *const ir.Type, name_override: ?[]const u8) ?ConstLine {
     const arena = db.arena;
-    const ctx = db.ctxOf(.Field, fi);
     const f = db.rowAt(.Field, fi);
-    const raw_name = ctx.str(f.name);
+    const raw_name = f.str("name");
     if (raw_name.len == 0) return null;
-    const cidx = db.const_map.get(md.parentKey(@intCast(0), fi)) orelse return null;
-    const cctx = db.ctxOf(.Constant, cidx);
+    const cidx = db.const_map.get(md.parentKey(@intFromEnum(ir.Table.Field), fi)) orelse return null;
     const c = db.rowAt(.Constant, cidx);
-    const vb = cctx.blob(c.value);
+    const value = c.valueNode("value");
     const key = name_override orelse raw_name;
     const name = naming.ident(arena, key);
-    const t = unwrapCmod(field_sig_t);
-    var code: []const u8 = undefined;
+    const t = unwrapCmod(field_type);
+    const raw = md.constUnsigned(value);
+    const bits = constWidthBits(value, 32);
 
-    if (t.* == .named) {
-        const n = t.named;
-        if (overrides.redirect(n.ns, n.name)) |reg| {
-            if (std.mem.eql(u8, reg.text, "zig.Guid")) {
-                r.uses_runtime = true;
-                const gs = guidStringFromBytes(arena, vb) orelse return null;
-                code = std.fmt.allocPrint(arena, "pub const {s} = zig.Guid.initString(\"{s}\");\n", .{ name, gs }) catch @panic("oom");
-                return .{ .name = name, .raw_name = raw_name, .key = key, .code = code };
-            }
-            if (reg.kind != .native) {
-                // String-pointer typed constant whose value is an integer (e.g. MAKEINTRESOURCE casts).
-                r.uses_runtime = true;
-                const ty: []const u8 = if (reg.kind == .string_u8) "[*:0]align(1) const u8" else "[*:0]align(1) const u16";
-                const raw = lower.readConstUnsigned(vb);
-                if (raw == 0) {
-                    code = std.fmt.allocPrint(arena, "pub const {s}: ?{s} = null;\n", .{ name, ty }) catch @panic("oom");
-                } else {
-                    const sv: i64 = signExtend(raw, @intCast(@max(vb.len, 1) * 8));
-                    code = std.fmt.allocPrint(arena, "pub const {s} = zig.typedConst({s}, @as(i64, {d}));\n", .{ name, ty, sv }) catch @panic("oom");
+    switch (t.*) {
+        .typedef, .typeref, .typespec => {
+            const n = db.bundle.nameOfType(t);
+            if (overrides.redirect(n.ns, n.name)) |reg| {
+                if (std.mem.eql(u8, reg.text, "zig.Guid")) {
+                    r.uses_runtime = true;
+                    const gs = if (value.tag == .string or value.tag == .value) value.string else null;
+                    if (gs == null) return null;
+                    return .{ .name = name, .raw_name = raw_name, .key = key, .code = std.fmt.allocPrint(arena, "pub const {s} = zig.Guid.initString({s});\n", .{ name, stringLiteral(arena, gs.?) }) catch @panic("oom") };
                 }
-                return .{ .name = name, .raw_name = raw_name, .key = key, .code = code };
-            }
-            if (std.mem.startsWith(u8, reg.text, "zig.")) r.uses_runtime = true;
-            if (reg.optional) {
-                // Pointer-like typedef constant (HANDLE, BSTR, ...): integer cast to pointer.
-                r.uses_runtime = true;
-                const raw = lower.readConstUnsigned(vb);
-                const sv: i64 = signExtend(raw, @intCast(@max(vb.len, 1) * 8));
-                if (raw == 0) {
-                    code = std.fmt.allocPrint(arena, "pub const {s}: ?{s} = null;\n", .{ name, reg.text }) catch @panic("oom");
-                } else {
-                    code = std.fmt.allocPrint(arena, "pub const {s} = zig.typedConst({s}, @as(i64, {d}));\n", .{ name, reg.text, sv }) catch @panic("oom");
+                if (reg.kind != .native) {
+                    r.uses_runtime = true;
+                    const ty: []const u8 = if (reg.kind == .string_u8) "[*:0]align(1) const u8" else "[*:0]align(1) const u16";
+                    if (raw == 0) return .{ .name = name, .raw_name = raw_name, .key = key, .code = std.fmt.allocPrint(arena, "pub const {s}: ?{s} = null;\n", .{ name, ty }) catch @panic("oom") };
+                    const sv: i64 = signExtend(raw, @intCast(@max(bits, 1)));
+                    return .{ .name = name, .raw_name = raw_name, .key = key, .code = std.fmt.allocPrint(arena, "pub const {s} = zig.typedConst({s}, @as(i64, {d}));\n", .{ name, ty, sv }) catch @panic("oom") };
                 }
-                return .{ .name = name, .raw_name = raw_name, .key = key, .code = code };
-            }
-            const signed = std.mem.eql(u8, reg.text, "i32") or std.mem.eql(u8, reg.text, "i16") or std.mem.eql(u8, reg.text, "isize") or std.mem.eql(u8, reg.text, "zig.HRESULT");
-            const raw = lower.readConstUnsigned(vb);
-            const lit: i128 = if (signed) @as(i128, signExtend(raw, @intCast(vb.len * 8))) else @as(i128, raw);
-            if (std.mem.eql(u8, reg.text, "std.os.windows.NTSTATUS")) {
-                code = std.fmt.allocPrint(arena, "pub const {s}: {s} = @enumFromInt({d});\n", .{ name, reg.text, lit }) catch @panic("oom");
-            } else {
-                code = std.fmt.allocPrint(arena, "pub const {s}: {s} = {d};\n", .{ name, reg.text, lit }) catch @panic("oom");
-            }
-            return .{ .name = name, .raw_name = raw_name, .key = key, .code = code };
-        }
-        // enum-typed constant?
-        const cands = db.lookup(n.ns, n.name);
-        for (cands) |td| {
-            if (db.kind[td] != .enum_) continue;
-            const info = enumInfoFor(db, td) catch continue;
-            const raw = lower.readConstUnsigned(vb);
-            const val: i128 = if (info.signed) @as(i128, signExtend(raw, @intCast(vb.len * 8))) else @as(i128, raw);
-            const enum_zig = naming.ident(arena, overrides.typeRename(db.short[td]));
-            const eq = r.namedRef(db.ns[td], db.short[td]);
-            var member_name: ?[]const u8 = null;
-            for (info.members) |m| {
-                if (m.value == val) {
-                    if (std.mem.eql(u8, m.name, raw_name)) {
-                        member_name = m.name;
-                        break;
-                    }
-                    if (member_name == null) member_name = m.name;
+                if (std.mem.startsWith(u8, reg.text, "zig.")) r.uses_runtime = true;
+                if (reg.optional) {
+                    r.uses_runtime = true;
+                    if (raw == 0) return .{ .name = name, .raw_name = raw_name, .key = key, .code = std.fmt.allocPrint(arena, "pub const {s}: ?{s} = null;\n", .{ name, reg.text }) catch @panic("oom") };
+                    const sv: i64 = signExtend(raw, @intCast(@max(bits, 1)));
+                    return .{ .name = name, .raw_name = raw_name, .key = key, .code = std.fmt.allocPrint(arena, "pub const {s} = zig.typedConst({s}, @as(i64, {d}));\n", .{ name, reg.text, sv }) catch @panic("oom") };
                 }
-            }
-            _ = enum_zig;
-            if (member_name) |mn| {
-                code = std.fmt.allocPrint(arena, "pub const {s} = {s}.{s};\n", .{ name, eq, naming.ident(arena, mn) }) catch @panic("oom");
-            } else {
-                code = std.fmt.allocPrint(arena, "pub const {s}: {s} = @enumFromInt({d});\n", .{ name, eq, val }) catch @panic("oom");
-            }
-            return .{ .name = name, .raw_name = raw_name, .key = key, .code = code };
-        }
-        // typedef alias to integer, or a handle constant?
-        if (cands.len > 0) {
-            const td = cands[0];
-            if (db.kind[td] == .handle) {
-                r.uses_runtime = true;
-                const ht = r.namedRef(n.ns, n.name);
-                const raw = lower.readConstUnsigned(vb);
-                const sv: i64 = signExtend(raw, @intCast(@max(vb.len, 1) * 8));
-                if (raw == 0) {
-                    code = std.fmt.allocPrint(arena, "pub const {s}: ?{s} = null;\n", .{ name, ht }) catch @panic("oom");
-                } else {
-                    code = std.fmt.allocPrint(arena, "pub const {s} = zig.typedConst({s}, @as(i64, {d}));\n", .{ name, ht, sv }) catch @panic("oom");
+                const signed = std.mem.eql(u8, reg.text, "i32") or std.mem.eql(u8, reg.text, "i16") or std.mem.eql(u8, reg.text, "isize") or std.mem.eql(u8, reg.text, "zig.HRESULT") or constSigned(value, false);
+                const lit: i128 = if (signed) @as(i128, signExtend(raw, @intCast(@max(bits, 1)))) else @as(i128, raw);
+                if (std.mem.eql(u8, reg.text, "std.os.windows.NTSTATUS")) {
+                    const raw_u32: u32 = @truncate(raw);
+                    return .{ .name = name, .raw_name = raw_name, .key = key, .code = std.fmt.allocPrint(arena, "pub const {s}: {s} = @enumFromInt({d});\n", .{ name, reg.text, raw_u32 }) catch @panic("oom") };
                 }
-                return .{ .name = name, .raw_name = raw_name, .key = key, .code = code };
+                return .{ .name = name, .raw_name = raw_name, .key = key, .code = std.fmt.allocPrint(arena, "pub const {s}: {s} = {d};\n", .{ name, reg.text, lit }) catch @panic("oom") };
             }
-            if (db.kind[td] == .typedef_alias) {
-                if (typedefUnderlying(db, td)) |u| {
-                    const uu = unwrapCmod(u);
-                    if (uu.* == .prim) {
-                        if (primIntInfo(uu.prim)) |ii| {
-                            const raw = lower.readConstUnsigned(vb);
-                            const lit: i128 = if (ii.signed) signExtend(raw, @intCast(vb.len * 8)) else raw;
-                            const tt = r.namedRef(n.ns, n.name);
-                            code = std.fmt.allocPrint(arena, "pub const {s}: {s} = {d};\n", .{ name, tt, lit }) catch @panic("oom");
-                            return .{ .name = name, .raw_name = raw_name, .key = key, .code = code };
+            const cands = db.lookup(n.ns, n.name);
+            for (cands) |td| {
+                if (db.kind[td] != .enum_) continue;
+                const info = enumInfoFor(db, td) catch continue;
+                const val: i128 = if (info.signed) @as(i128, signExtend(raw, @intCast(@max(bits, 1)))) else @as(i128, raw);
+                const eq = r.namedRef(db.ns[td], db.short[td]);
+                var member_name: ?[]const u8 = null;
+                for (info.members) |m| {
+                    if (m.value == val) {
+                        if (std.mem.eql(u8, m.name, raw_name)) {
+                            member_name = m.name;
+                            break;
                         }
+                        if (member_name == null) member_name = m.name;
+                    }
+                }
+                if (member_name) |mn| {
+                    return .{ .name = name, .raw_name = raw_name, .key = key, .code = std.fmt.allocPrint(arena, "pub const {s} = {s}.{s};\n", .{ name, eq, naming.ident(arena, mn) }) catch @panic("oom") };
+                }
+                return .{ .name = name, .raw_name = raw_name, .key = key, .code = std.fmt.allocPrint(arena, "pub const {s}: {s} = @enumFromInt({d});\n", .{ name, eq, val }) catch @panic("oom") };
+            }
+            if (cands.len > 0) {
+                const td = cands[0];
+                if (db.kind[td] == .handle) {
+                    r.uses_runtime = true;
+                    const ht = r.namedRef(n.ns, n.name);
+                    if (raw == 0) return .{ .name = name, .raw_name = raw_name, .key = key, .code = std.fmt.allocPrint(arena, "pub const {s}: ?{s} = null;\n", .{ name, ht }) catch @panic("oom") };
+                    const sv: i64 = signExtend(raw, @intCast(@max(bits, 1)));
+                    return .{ .name = name, .raw_name = raw_name, .key = key, .code = std.fmt.allocPrint(arena, "pub const {s} = zig.typedConst({s}, @as(i64, {d}));\n", .{ name, ht, sv }) catch @panic("oom") };
+                }
+                if (db.kind[td] == .typedef_alias) {
+                    if (typedefUnderlying(db, td)) |u| {
+                        const uu = unwrapCmod(u);
+                        if (uu.* == .primitive) {
+                            if (primIntInfo(uu.primitive.code)) |ii| {
+                                const lit: i128 = if (ii.signed) signExtend(raw, @intCast(@max(bits, 1))) else raw;
+                                const tt = r.namedRef(n.ns, n.name);
+                                return .{ .name = name, .raw_name = raw_name, .key = key, .code = std.fmt.allocPrint(arena, "pub const {s}: {s} = {d};\n", .{ name, tt, lit }) catch @panic("oom") };
+                            }
+                        }
+                        // Explicitly projected typedef aliases (HTREEITEM and
+                        // similar NativeTypedefs) use typedConst so pointer-sized
+                        // or opaque-backed values keep their declared type.
+                        const tt = r.namedRef(n.ns, n.name);
+                        r.uses_runtime = true;
+                        const sv: i64 = signExtend(raw, @intCast(@max(bits, 1)));
+                        if (raw == 0 and std.mem.startsWith(u8, tt, "?")) {
+                            return .{ .name = name, .raw_name = raw_name, .key = key, .code = std.fmt.allocPrint(arena, "pub const {s}: ?{s} = null;\n", .{ name, tt[1..] }) catch @panic("oom") };
+                        }
+                        return .{ .name = name, .raw_name = raw_name, .key = key, .code = std.fmt.allocPrint(arena, "pub const {s} = zig.typedConst({s}, @as(i64, {d}));\n", .{ name, tt, sv }) catch @panic("oom") };
                     }
                 }
             }
-        }
-        statsConstWarn(db, raw_name, n.name);
-        return null;
-    }
-    if (t.* == .prim) {
-        if (primIntInfo(t.prim)) |ii| {
-            const raw = lower.readConstUnsigned(vb);
-            const lit: i128 = if (ii.signed) signExtend(raw, @intCast(vb.len * 8)) else raw;
-            const tt = r.render(field_sig_t, false, false);
-            code = std.fmt.allocPrint(arena, "pub const {s}: {s} = {d};\n", .{ name, tt, lit }) catch @panic("oom");
-            return .{ .name = name, .raw_name = raw_name, .key = key, .code = code };
-        }
-        if (t.prim == .boolean) {
-            const raw = lower.readConstUnsigned(vb);
-            code = std.fmt.allocPrint(arena, "pub const {s}: bool = {s};\n", .{ name, if (raw != 0) "true" else "false" }) catch @panic("oom");
-            return .{ .name = name, .raw_name = raw_name, .key = key, .code = code };
-        }
-        if (t.prim == .string) {
-            const lit = wideBlobToZigString(arena, vb);
-            code = std.fmt.allocPrint(arena, "pub const {s} = {s};\n", .{ name, lit }) catch @panic("oom");
-            return .{ .name = name, .raw_name = raw_name, .key = key, .code = code };
-        }
-        if (t.prim == .r4 or t.prim == .r8) {
-            const raw = lower.readConstUnsigned(vb);
-            if (t.prim == .r4) {
-                code = std.fmt.allocPrint(arena, "pub const {s}: f32 = @bitCast(@as(u32, 0x{x}));\n", .{ name, @as(u32, @truncate(raw)) }) catch @panic("oom");
-            } else {
-                code = std.fmt.allocPrint(arena, "pub const {s}: f64 = @bitCast(@as(u64, 0x{x}));\n", .{ name, raw }) catch @panic("oom");
+            statsConstWarn(db, raw_name, n.name);
+            return null;
+        },
+        .primitive => {
+            const code = t.primitive.code;
+            if (primIntInfo(code)) |ii| {
+                const lit: i128 = if (ii.signed) @as(i128, signExtend(raw, @intCast(@max(bits, 1)))) else @as(i128, raw);
+                const tt = r.render(field_type, false, false);
+                return .{ .name = name, .raw_name = raw_name, .key = key, .code = std.fmt.allocPrint(arena, "pub const {s}: {s} = {d};\n", .{ name, tt, lit }) catch @panic("oom") };
             }
-            return .{ .name = name, .raw_name = raw_name, .key = key, .code = code };
-        }
+            const p = std.enums.fromInt(ir.Prim, code) orelse return null;
+            if (p == .boolean) {
+                return .{ .name = name, .raw_name = raw_name, .key = key, .code = std.fmt.allocPrint(arena, "pub const {s}: bool = {s};\n", .{ name, if (raw != 0) "true" else "false" }) catch @panic("oom") };
+            }
+            if (p == .string) {
+                const s = if (value.tag == .string or value.tag == .value) value.string orelse "" else "";
+                return .{ .name = name, .raw_name = raw_name, .key = key, .code = std.fmt.allocPrint(arena, "pub const {s} = {s};\n", .{ name, stringLiteral(arena, s) }) catch @panic("oom") };
+            }
+            if (p == .r4 or p == .r8) {
+                if (p == .r4) {
+                    return .{ .name = name, .raw_name = raw_name, .key = key, .code = std.fmt.allocPrint(arena, "pub const {s}: f32 = @bitCast(@as(u32, 0x{x}));\n", .{ name, @as(u32, @truncate(raw)) }) catch @panic("oom") };
+                }
+                return .{ .name = name, .raw_name = raw_name, .key = key, .code = std.fmt.allocPrint(arena, "pub const {s}: f64 = @bitCast(@as(u64, 0x{x}));\n", .{ name, raw }) catch @panic("oom") };
+            }
+        },
+        else => {},
     }
-    const msg = std.fmt.allocPrint(arena, "ns={s} unhandled type tag={s} sig={x}", .{ r.cur_ns, @tagName(t.*), ctx.blob(f.signature) }) catch "unhandled type";
+    const msg = std.fmt.allocPrint(arena, "ns={s} unsupported constant value tag={s}", .{ r.cur_ns, @tagName(value.tag) }) catch "unsupported constant";
     statsConstWarn(db, raw_name, msg);
     return null;
 }
@@ -1028,20 +1012,19 @@ fn emitNamespace(
         try avoid_names.put(arena, overrides.typeRename(db.short[td]), {});
     }
     if (nsi.apis_td) |atd| {
-        const api_ctx = db.ctxOf(.TypeDef, atd);
         const afr = db.fieldsOf(atd);
         var afi = afr.start;
         while (afi < afr.limit) : (afi += 1) {
             const af = db.rowAt(.Field, afi);
-            if (!af.attributes.literal) continue;
-            const anm = api_ctx.str(af.name);
+            if ((af.uint("attributes") & FIELD_ATTRIBUTE_LITERAL) == 0) continue;
+            const anm = af.str("name");
             try avoid_names.put(arena, anm, {});
             try avoid_names.put(arena, try std.fmt.allocPrint(arena, "{s}_CONST", .{anm}), {});
         }
         const amr = db.methodsOf(atd);
         var ami = amr.start;
         while (ami < amr.limit) : (ami += 1) {
-            try avoid_names.put(arena, api_ctx.str(db.rowAt(.MethodDef, ami).name), {});
+            try avoid_names.put(arena, db.rowAt(.MethodDef, ami).str("name"), {});
         }
     }
     r.avoid = &avoid_names;
@@ -1053,14 +1036,10 @@ fn emitNamespace(
         var lines: std.ArrayList(ConstLine) = .empty;
         var fi = fr.start;
         while (fi < fr.limit) : (fi += 1) {
-            const fctx = db.ctxOf(.Field, fi);
             const f = db.rowAt(.Field, fi);
-            if (!f.attributes.literal) continue;
-            const ft = sig.decodeField(arena, fctx, fctx.blob(f.signature)) catch {
-                stats.warnings += 1;
-                continue;
-            };
-            const raw_name = fctx.str(f.name);
+            if ((f.uint("attributes") & FIELD_ATTRIBUTE_LITERAL) == 0) continue;
+            const ft = f.typeNode("signature");
+            const raw_name = f.str("name");
             var override: ?[]const u8 = null;
             if (type_names.contains(raw_name)) {
                 override = try std.fmt.allocPrint(arena, "{s}_CONST", .{raw_name});
@@ -1170,8 +1149,8 @@ fn emitNamespace(
         var mi = mr.start;
         while (mi < mr.limit) : (mi += 1) {
             const m = db.rowAt(.MethodDef, mi);
-            if (!m.attributes.pinvoke_impl) continue;
-            const nm = db.ctxOf(.MethodDef, mi).str(m.name);
+            if ((m.uint("attributes") & METHOD_ATTRIBUTE_PINVOKE_IMPL) == 0) continue;
+            const nm = m.str("name");
             const gop = try groups.getOrPut(arena, nm);
             if (!gop.found_existing) {
                 gop.value_ptr.* = .empty;
@@ -1269,7 +1248,7 @@ fn emitNamespace(
     // ---------------- assemble ----------------
     var file: std.ArrayList(u8) = .empty;
     try file.appendSlice(arena, spdx_header);
-    ww(&file, arena, "//! NOTE: this file is autogenerated by win32zig from Win32 metadata {s}, DO NOT MODIFY\n", .{opts.metadata_version});
+    ww(&file, arena, "//! NOTE: this file is autogenerated by win32zig from the pinned win32metadata IR; DO NOT MODIFY\n", .{});
     ww(&file, arena, "const std = @import(\"std\");\n", .{});
     ww(&file, arena, "const builtin = @import(\"builtin\");\n", .{});
 
@@ -1286,7 +1265,7 @@ fn emitNamespace(
             ww(&file, arena, "const {s} = @import(\"{s}\");\n", .{ e.name, e.rel });
         }
         if (r.uses_runtime) {
-            const rel = naming.relativeImport(arena, nsi.path.file_path, "win32/zig.zig");
+            const rel = naming.relativeImport(arena, nsi.path.file_path, "src/zig.zig");
             ww(&file, arena, "const zig = @import(\"{s}\");\n", .{rel});
         }
         var children: std.ArrayList(ImportEntry) = .empty;
@@ -1341,17 +1320,17 @@ fn emitNamespace(
 fn emitRoot(arena: std.mem.Allocator, io: std.Io, db: *lower.Db, opts: Options) !void {
     var file: std.ArrayList(u8) = .empty;
     try file.appendSlice(arena, spdx_header);
-    ww(&file, arena, "//! NOTE: this file is autogenerated by win32zig from Win32 metadata {s}, DO NOT MODIFY\n", .{opts.metadata_version});
+    ww(&file, arena, "//! NOTE: this file is autogenerated by win32zig from the pinned win32metadata IR; DO NOT MODIFY\n", .{});
     ww(&file, arena, "//! Import `win32` and reach every namespace through the tree, e.g. `win32.ui.windows_and_messaging`.\n", .{});
     for (db.namespaces, 0..) |nsi, idx| {
         _ = idx;
         if (nsi.path.segs.len != 1) continue;
         const nm = nsi.path.segs[0];
-        const rel = naming.relativeImport(arena, "win32.zig", nsi.path.file_path);
+        const rel = naming.relativeImport(arena, "src/root.zig", nsi.path.file_path);
         ww(&file, arena, "pub const {s} = @import(\"{s}\");\n", .{ nm, rel });
     }
-    ww(&file, arena, "pub const zig = @import(\"win32/zig.zig\");\n", .{});
-    try writeOut(arena, io, opts.out_dir, "win32.zig", file.items);
+    ww(&file, arena, "pub const zig = @import(\"zig.zig\");\n", .{});
+    try writeOut(arena, io, opts.out_dir, "src/root.zig", file.items);
 }
 
 fn replaceAll(arena: std.mem.Allocator, input: []const u8, needle: []const u8, replacement: []const u8) []const u8 {
@@ -1366,65 +1345,281 @@ fn replaceAll(arena: std.mem.Allocator, input: []const u8, needle: []const u8, r
     return out.items;
 }
 
+// ---------------------------------------------------------------------------
+// API inventory report.
+// ---------------------------------------------------------------------------
+
+const ApiDecl = struct {
+    id: []const u8,
+    kind: []const u8,
+    namespace: []const u8,
+    name: []const u8,
+    signature: []const u8,
+    arch: []const u8,
+};
+
+fn typeSig(db: *const lower.Db, t: *const ir.Type) []const u8 {
+    const arena = db.arena;
+    return switch (t.*) {
+        .primitive => |p| std.fmt.allocPrint(arena, "{s}", .{zigtype.primText(p.code)}) catch @panic("oom"),
+        .typedef, .typeref, .typespec => blk: {
+            const n = db.bundle.nameOfType(t);
+            break :blk std.fmt.allocPrint(arena, "{s}.{s}", .{ n.ns, n.name }) catch @panic("oom");
+        },
+        .modified => |m| typeSig(db, m.unmodified),
+        .pointer => |p| std.fmt.allocPrint(arena, "*{s}", .{typeSig(db, p)}) catch @panic("oom"),
+        .byref => |p| std.fmt.allocPrint(arena, "*{s}", .{typeSig(db, p)}) catch @panic("oom"),
+        .szarray => |p| std.fmt.allocPrint(arena, "[*]{s}", .{typeSig(db, p)}) catch @panic("oom"),
+        .pinned => |p| typeSig(db, p),
+        .array => |a| std.fmt.allocPrint(arena, "[{d}]{s}", .{ if (a.sizes.len > 0) a.sizes[0] else 1, typeSig(db, a.element) }) catch @panic("oom"),
+        .genericInst => |g| blk: {
+            var out: std.ArrayList(u8) = .empty;
+            out.appendSlice(arena, typeSig(db, g.generic)) catch @panic("oom");
+            out.append(arena, '<') catch @panic("oom");
+            for (g.arguments, 0..) |a, i| {
+                if (i > 0) out.append(arena, ',') catch @panic("oom");
+                out.appendSlice(arena, typeSig(db, a)) catch @panic("oom");
+            }
+            out.append(arena, '>') catch @panic("oom");
+            break :blk out.items;
+        },
+        .genericTypeParam => |i| std.fmt.allocPrint(arena, "T{d}", .{i}) catch @panic("oom"),
+        .genericMethodParam => |i| std.fmt.allocPrint(arena, "M{d}", .{i}) catch @panic("oom"),
+        .functionPointer => |m| methodSigText(db, &m),
+        .serializedType => |n| n,
+    };
+}
+
+fn methodSigText(db: *const lower.Db, m: *const ir.MethodSig) []const u8 {
+    const arena = db.arena;
+    var out: std.ArrayList(u8) = .empty;
+    out.appendSlice(arena, "fn(") catch @panic("oom");
+    for (m.parameter_types, 0..) |p, i| {
+        if (i > 0) out.append(arena, ',') catch @panic("oom");
+        out.appendSlice(arena, typeSig(db, p)) catch @panic("oom");
+    }
+    out.print(arena, ")->{s}", .{typeSig(db, m.return_type)}) catch @panic("oom");
+    return out.items;
+}
+
+fn enumSignature(db: *const lower.Db, td: u32) []const u8 {
+    const arena = db.arena;
+    const info = enumInfoFor(db, td) catch return "enum";
+    var out: std.ArrayList(u8) = .empty;
+    if (info.packed_flags) {
+        out.print(arena, "packed(u{d}){{", .{info.bits}) catch @panic("oom");
+    } else {
+        out.print(arena, "enum({s}){{", .{enumTag(arena, info.bits, info.signed)}) catch @panic("oom");
+    }
+    for (info.members, 0..) |m, i| {
+        if (i > 0) out.append(arena, ',') catch @panic("oom");
+        out.print(arena, "{s}={d}", .{ m.name, m.value }) catch @panic("oom");
+    }
+    out.append(arena, '}') catch @panic("oom");
+    return out.items;
+}
+
+fn declarationSignature(db: *const lower.Db, td: u32) []const u8 {
+    const arena = db.arena;
+    return switch (db.kind[td]) {
+        .enum_ => enumSignature(db, td),
+        .handle => "handle",
+        .typedef_alias => blk: {
+            const u = typedefUnderlying(db, td) orelse break :blk "alias(void)";
+            break :blk std.fmt.allocPrint(arena, "alias({s})", .{typeSig(db, u)}) catch @panic("oom");
+        },
+        .delegate => blk: {
+            const rec = db.bundle.row(.TypeDef, td);
+            const mr = db.methodsOf(td);
+            var mi = mr.start;
+            while (mi < mr.limit) : (mi += 1) {
+                const m = db.bundle.row(.MethodDef, mi);
+                if (std.mem.eql(u8, m.str("name"), "Invoke")) {
+                    break :blk methodSigText(db, &m.methodSig("signature"));
+                }
+            }
+            _ = rec;
+            break :blk "fn()";
+        },
+        .record => blk: {
+            var out: std.ArrayList(u8) = .empty;
+            out.appendSlice(arena, "extern struct{") catch @panic("oom");
+            const fr = db.fieldsOf(td);
+            var fi = fr.start;
+            while (fi < fr.limit) : (fi += 1) {
+                const f = db.bundle.row(.Field, fi);
+                if ((f.uint("attributes") & (FIELD_ATTRIBUTE_LITERAL | FIELD_ATTRIBUTE_STATIC)) != 0) continue;
+                out.print(arena, "{s}:{s},", .{ f.str("name"), typeSig(db, f.typeNode("signature")) }) catch @panic("oom");
+            }
+            for (db.children[td]) |kid| out.print(arena, "nested:{s}:{s},", .{ db.short[kid], declarationSignature(db, kid) }) catch @panic("oom");
+            out.append(arena, '}') catch @panic("oom");
+            break :blk out.items;
+        },
+        .com => blk: {
+            var out: std.ArrayList(u8) = .empty;
+            out.appendSlice(arena, "com{vtable:{") catch @panic("oom");
+            if (db.iface_base.get(td)) |bn| out.print(arena, "base:{s}.{s},", .{ bn.ns, bn.name }) catch @panic("oom");
+            const mr = db.methodsOf(td);
+            var mi = mr.start;
+            while (mi < mr.limit) : (mi += 1) {
+                const m = db.bundle.row(.MethodDef, mi);
+                const mn = m.str("name");
+                if (mn.len == 0 or mn[0] == '.') continue;
+                out.print(arena, "{s}:{s},", .{ mn, methodSigText(db, &m.methodSig("signature")) }) catch @panic("oom");
+            }
+            out.appendSlice(arena, "}}") catch @panic("oom");
+            break :blk out.items;
+        },
+        .skip => "skipped",
+    };
+}
+
+fn addApiDecl(arena: std.mem.Allocator, list: *std.ArrayList(ApiDecl), decl: ApiDecl) !void {
+    for (list.items) |existing| if (std.mem.eql(u8, existing.id, decl.id)) return;
+    try list.append(arena, decl);
+}
+
+fn jsonString(arena: std.mem.Allocator, s: []const u8) []const u8 {
+    return std.fmt.allocPrint(arena, "\"{s}\"", .{zigStringInner(arena, s)}) catch @panic("oom");
+}
+
+fn buildApiDecls(db: *lower.Db) ![]ApiDecl {
+    const arena = db.arena;
+    var list: std.ArrayList(ApiDecl) = .empty;
+    for (db.namespaces) |nsi| {
+        var names: std.ArrayList([]const u8) = .empty;
+        var groups: std.StringHashMapUnmanaged(std.ArrayListUnmanaged(u32)) = .{};
+        for (nsi.decl_types.items) |td| {
+            const nm = overrides.typeRename(db.short[td]);
+            const gop = try groups.getOrPut(arena, nm);
+            if (!gop.found_existing) {
+                gop.value_ptr.* = .empty;
+                try names.append(arena, nm);
+            }
+            try gop.value_ptr.append(arena, td);
+        }
+        for (names.items) |nm| {
+            const group = groups.get(nm).?.items;
+            var mask: u8 = 0;
+            for (group) |td| mask |= db.arch[td];
+            const kind: []const u8 = switch (db.kind[group[0]]) {
+                .enum_ => "enum",
+                .record => "record",
+                .com => "com",
+                .delegate => "delegate",
+                .handle => "handle",
+                .typedef_alias => "alias",
+                .skip => continue,
+            };
+            const id = try std.fmt.allocPrint(arena, "{s}:{s}:{s}", .{ kind, nsi.full, nm });
+            try addApiDecl(arena, &list, .{
+                .id = id,
+                .kind = kind,
+                .namespace = nsi.full,
+                .name = nm,
+                .signature = declarationSignature(db, group[0]),
+                .arch = try std.fmt.allocPrint(arena, "{d}", .{mask}),
+            });
+        }
+
+        if (nsi.apis_td) |atd| {
+            const fr = db.fieldsOf(atd);
+            var fi = fr.start;
+            while (fi < fr.limit) : (fi += 1) {
+                const f = db.bundle.row(.Field, fi);
+                if ((f.uint("attributes") & FIELD_ATTRIBUTE_LITERAL) == 0) continue;
+                const raw_name = f.str("name");
+                const cidx = db.const_map.get(md.parentKey(@intFromEnum(ir.Table.Field), fi)) orelse continue;
+                const c = db.bundle.row(.Constant, cidx);
+                const value = c.valueNode("value");
+                const id = try std.fmt.allocPrint(arena, "constant:{s}:{s}", .{ nsi.full, raw_name });
+                const sig = try std.fmt.allocPrint(arena, "{s}={d}", .{ typeSig(db, f.typeNode("signature")), md.constUnsigned(value) });
+                try addApiDecl(arena, &list, .{ .id = id, .kind = "constant", .namespace = nsi.full, .name = raw_name, .signature = sig, .arch = "7" });
+            }
+            const mr = db.methodsOf(atd);
+            var mi = mr.start;
+            while (mi < mr.limit) : (mi += 1) {
+                const m = db.bundle.row(.MethodDef, mi);
+                if ((m.uint("attributes") & METHOD_ATTRIBUTE_PINVOKE_IMPL) == 0) continue;
+                if (!db.impl_map.contains(mi)) continue;
+                const nm = m.str("name");
+                const id = try std.fmt.allocPrint(arena, "function:{s}:{s}", .{ nsi.full, nm });
+                const sig = try std.fmt.allocPrint(arena, "{s}#{d}", .{ methodSigText(db, &m.methodSig("signature")), db.archOfMethod(mi) });
+                try addApiDecl(arena, &list, .{ .id = id, .kind = "function", .namespace = nsi.full, .name = nm, .signature = sig, .arch = try std.fmt.allocPrint(arena, "{d}", .{db.archOfMethod(mi)}) });
+            }
+        }
+    }
+    std.mem.sort(ApiDecl, list.items, {}, struct {
+        fn less(_: void, a: ApiDecl, b: ApiDecl) bool {
+            return std.mem.lessThan(u8, a.id, b.id);
+        }
+    }.less);
+    return list.items;
+}
+
+fn writeApiReport(arena: std.mem.Allocator, io: std.Io, path: []const u8, db: *lower.Db) !void {
+    const decls = try buildApiDecls(db);
+    var out: std.ArrayList(u8) = .empty;
+    try out.appendSlice(arena, "{\"declarations\":[");
+    for (decls, 0..) |d, i| {
+        if (i > 0) try out.append(arena, ',');
+        try out.appendSlice(arena, "{\"id\":");
+        try out.appendSlice(arena, jsonString(arena, d.id));
+        try out.appendSlice(arena, ",\"kind\":");
+        try out.appendSlice(arena, jsonString(arena, d.kind));
+        try out.appendSlice(arena, ",\"namespace\":");
+        try out.appendSlice(arena, jsonString(arena, d.namespace));
+        try out.appendSlice(arena, ",\"name\":");
+        try out.appendSlice(arena, jsonString(arena, d.name));
+        try out.appendSlice(arena, ",\"signature\":");
+        try out.appendSlice(arena, jsonString(arena, d.signature));
+        try out.appendSlice(arena, ",\"arch\":");
+        try out.appendSlice(arena, jsonString(arena, d.arch));
+        try out.append(arena, '}');
+    }
+    try out.appendSlice(arena, "]}\n");
+    if (std.mem.lastIndexOfScalar(u8, path, '/')) |slash| try std.Io.Dir.cwd().createDirPath(io, path[0..slash]);
+    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = out.items });
+}
+
+fn writeGenerationReport(arena: std.mem.Allocator, io: std.Io, path: []const u8, db: *lower.Db, stats: Stats) !void {
+    var out: std.ArrayList(u8) = .empty;
+    try out.print(arena, "{{\"namespaces\":{d},\"enums\":{d},\"records\":{d},\"coms\":{d},\"delegates\":{d},\"handles\":{d},\"aliases\":{d},\"functions\":{d},\"constants\":{d},\"archVariants\":{d},\"skippedTypes\":{d},\"collisions\":{d},\"warnings\":{d},\"attrDecodeFailures\":{d},\"unresolvedNamedTypes\":{d},\"diagnostics\":{s}}}\n", .{
+        db.namespaces.len, stats.enums, stats.records, stats.coms, stats.delegates,
+        stats.handles, stats.aliases, stats.functions, stats.constants,
+        stats.arch_variants, stats.skipped_types, stats.collisions, stats.warnings,
+        db.attrs.failed, db.failures, jsonString(arena, db.diag.items),
+    });
+    if (std.mem.lastIndexOfScalar(u8, path, '/')) |slash| try std.Io.Dir.cwd().createDirPath(io, path[0..slash]);
+    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = out.items });
+}
+
+
 pub const EmitResult = struct {
     stats: Stats,
 };
 
 pub fn generate(arena: std.mem.Allocator, io: std.Io, db: *lower.Db, opts: Options) !Stats {
     var stats: Stats = .{};
-    // clean output win32 dir
-    const win32_dir = try std.fmt.allocPrint(arena, "{s}/win32", .{opts.out_dir});
+    const src_dir = try std.fmt.allocPrint(arena, "{s}/src", .{opts.out_dir});
+    const win32_dir = try std.fmt.allocPrint(arena, "{s}/win32", .{src_dir});
     std.Io.Dir.cwd().deleteTree(io, win32_dir) catch {};
-    // count skipped typedefs
     for (0..db.bundle.count(.TypeDef)) |i| {
         if (db.parent[i] == null and db.kind[i] == .skip) stats.skipped_types += 1;
     }
-    for (db.namespaces) |*nsi| {
-        try emitNamespace(arena, io, db, nsi, opts, &stats);
-    }
+    for (db.namespaces) |*nsi| try emitNamespace(arena, io, db, nsi, opts, &stats);
     try emitRoot(arena, io, db, opts);
 
-    // copy runtime helpers
-    try writeOut(arena, io, opts.out_dir, "win32/zig.zig",
-        try std.Io.Dir.cwd().readFileAlloc(io, opts.runtime_file, arena, .unlimited));
+    // Pure Zig library tree only: no build files, docs, license, or in-tree reports.
+    var runtime: []const u8 = try std.Io.Dir.cwd().readFileAlloc(io, opts.runtime_file, arena, .unlimited);
+    // Zig 0.17 removed std.meta.Int; patch only the copied helper so the
+    // user-owned runtime source remains untouched.
+    runtime = replaceAll(arena, runtime, "                const U = std.meta.Int(.unsigned, info.bits);\n", "");
+    runtime = replaceAll(arena, runtime, "                return @bitCast(@as(U, @intCast(@as(u128, @bitCast(v128)) & mask)));", "                return @truncate(@as(u128, @bitCast(v128)) & mask);");
+    try writeOut(arena, io, opts.out_dir, "src/zig.zig", runtime);
 
-    // copy templates with version substitution
-    const files: []const []const u8 = &.{
-        "build.zig",
-        "build.zig.zon",
-        "README.md",
-        "README_zh.md",
-        "LICENSE",
-        ".gitignore",
-        ".gitattributes",
-    };
-    for (files) |f| {
-        const content = try std.Io.Dir.cwd().readFileAlloc(io, std.fmt.allocPrint(arena, "{s}/{s}", .{ opts.template_dir, f }) catch @panic("oom"), arena, .unlimited);
-        var replaced: []const u8 = replaceAll(arena, content, "__VERSION__", opts.metadata_version);
-        replaced = replaceAll(arena, replaced, "__ZIG_VERSION__", opts.zig_version);
-        try writeOut(arena, io, opts.out_dir, f, replaced);
-    }
-
-    // generation report
-    var report: std.ArrayList(u8) = .empty;
-    ww(&report, arena, "# win32zig generation report\n# metadata version: {s}\n# winmd assemblies:", .{opts.metadata_version});
-    for (opts.inputs) |inp| ww(&report, arena, " {s}", .{inp});
-    ww(&report, arena, "\n# zig: {s}\n\n", .{opts.zig_version});
-    ww(&report, arena, "namespaces = {d}\n", .{db.namespaces.len});
-    ww(&report, arena, "enums = {d}\n", .{stats.enums});
-    ww(&report, arena, "records = {d}\n", .{stats.records});
-    ww(&report, arena, "coms = {d}\n", .{stats.coms});
-    ww(&report, arena, "delegates = {d}\n", .{stats.delegates});
-    ww(&report, arena, "handles = {d}\n", .{stats.handles});
-    ww(&report, arena, "aliases = {d}\n", .{stats.aliases});
-    ww(&report, arena, "functions = {d}\n", .{stats.functions});
-    ww(&report, arena, "constants = {d}\n", .{stats.constants});
-    ww(&report, arena, "arch_variant_types = {d}\n", .{stats.arch_variants});
-    ww(&report, arena, "skipped_top_level_types = {d}\n", .{stats.skipped_types});
-    ww(&report, arena, "collisions = {d}\n", .{stats.collisions});
-    ww(&report, arena, "warnings = {d}\n", .{stats.warnings});
-    ww(&report, arena, "attr_decode_failures = {d}\n\n", .{db.attrs.failed});
-    try report.appendSlice(arena, db.diag.items);
-    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = (std.fmt.allocPrint(arena, "{s}/GENERATION_REPORT.txt", .{opts.out_dir}) catch @panic("oom")), .data = report.items });
+    if (opts.api_report) |path| try writeApiReport(arena, io, path, db);
+    if (opts.generation_report) |path| try writeGenerationReport(arena, io, path, db, stats);
+    if (db.failures != 0) return error.UnresolvedNamedType;
     return stats;
 }
