@@ -22,13 +22,13 @@ jobs:
         shell: pwsh
         run: |
           $v = Get-Content versions.json -Raw | ConvertFrom-Json
-          "zig=$($v.zig)" >> $env:GITHUB_OUTPUT
+          "zig_version=$($v.zig)" >> $env:GITHUB_OUTPUT
       - name: Resolve latest stable Zig
         id: candidate
         shell: pwsh
         run: |
           $index = Invoke-RestMethod -Uri 'https://ziglang.org/download/index.json'
-          $current = '${{ steps.pinned.outputs.zig }}'
+          $current = '${{ steps.pinned.outputs.zig_version }}'
           function Split-Version([string]$v) {
             $m = [regex]::Match($v, '^(\d+)\.(\d+)\.(\d+)$')
             if (-not $m.Success) { return $null }
@@ -60,7 +60,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           $index = Invoke-RestMethod -Uri 'https://ziglang.org/download/index.json'
-          $cur = '${{ steps.pinned.outputs.zig }}' -split '\.'
+          $cur = '${{ steps.pinned.outputs.zig_version }}' -split '\.'
           $latest = $index.PSObject.Properties.Name | Where-Object { $_ -match '^\d+\.\d+\.\d+$' } | Sort-Object { [version]$_ } -Descending | Select-Object -First 1
           if ([version]$latest -le [version]$cur) { return }
           $title = "Update Zig to $latest"
@@ -71,7 +71,7 @@ jobs:
         if: steps.candidate.outputs.available == 'true'
         uses: mlugg/setup-zig@v2
         with:
-          version: ${{ steps.pinned.outputs.zig }}
+          version: ${{ steps.pinned.outputs.zig_version }}
       - name: Setup .NET
         if: steps.candidate.outputs.available == 'true'
         uses: actions/setup-dotnet@v4

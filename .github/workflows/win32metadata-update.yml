@@ -22,26 +22,26 @@ jobs:
         shell: pwsh
         run: |
           $v = Get-Content versions.json -Raw | ConvertFrom-Json
-          "zig=$($v.zig)" >> $env:GITHUB_OUTPUT
-          "metadata_version=$($v.win32metadata.version)" >> $env:GITHUB_OUTPUT
-          "metadata_sha256=$($v.win32metadata.nupkgSha256)" >> $env:GITHUB_OUTPUT
+          "zig_version=$($v.zig)" >> $env:GITHUB_OUTPUT
+          "win32metadata_version=$($v.win32metadata.version)" >> $env:GITHUB_OUTPUT
+          "win32metadata_nupkg_sha256=$($v.win32metadata.nupkgSha256)" >> $env:GITHUB_OUTPUT
       - uses: actions/setup-dotnet@v4
         with:
           global-json-file: global.json
       - uses: mlugg/setup-zig@v2
         with:
-          version: ${{ steps.versions.outputs.zig }}
+          version: ${{ steps.versions.outputs.zig_version }}
       - uses: actions/cache@v4
         with:
           path: .cache/win32metadata
-          key: win32metadata-${{ steps.versions.outputs.metadata_version }}-${{ steps.versions.outputs.metadata_sha256 }}
+          key: win32metadata-${{ steps.versions.outputs.win32metadata_version }}-${{ steps.versions.outputs.win32metadata_nupkg_sha256 }}
       - name: Check upstream release
         id: check
         env:
           GITHUB_TOKEN: ${{ github.token }}
         shell: pwsh
         run: |
-          $result = & pwsh -NoProfile -File tools/Test-Win32MetadataUpdate.ps1 -CurrentVersion '${{ steps.versions.outputs.metadata_version }}'
+          $result = & pwsh -NoProfile -File tools/Test-Win32MetadataUpdate.ps1 -CurrentVersion '${{ steps.versions.outputs.win32metadata_version }}'
           $result | Set-Content -LiteralPath release-check.json -Encoding utf8NoBOM
           $obj = $result | ConvertFrom-Json
           "updateAvailable=$($obj.updateAvailable.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
@@ -100,7 +100,7 @@ jobs:
           $title = "Update win32metadata to ${{ steps.candidate.outputs.version }}"
           $existing = gh issue list --state all --search "in:title `"$title`"" --json number --jq '.[0].number'
           $body = @"
-          Pinned: ${{ steps.versions.outputs.metadata_version }}
+          Pinned: ${{ steps.versions.outputs.win32metadata_version }}
           Candidate: ${{ steps.candidate.outputs.version }}
           Release: ${{ steps.candidate.outputs.releaseUrl }}
           nupkg SHA-256: ${{ steps.candidate.outputs.sha256 }}
