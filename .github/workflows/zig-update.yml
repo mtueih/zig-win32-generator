@@ -14,21 +14,18 @@ jobs:
   check:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-      - name: Read pinned version
-        id: pinned
-        shell: pwsh
-        run: |
-          $v = Get-Content versions.json -Raw | ConvertFrom-Json
-          "zig_version=$($v.zig)" >> $env:GITHUB_OUTPUT
+      - name: Read lock
+        id: lock
+        uses: ./.github/actions/read-lock
       - name: Resolve latest stable Zig
         id: candidate
         shell: pwsh
         run: |
           $index = Invoke-RestMethod -Uri 'https://ziglang.org/download/index.json'
-          $current = '${{ steps.pinned.outputs.zig_version }}'
+          $current = '${{ steps.lock.outputs.zig_version }}'
           function Split-Version([string]$v) {
             $m = [regex]::Match($v, '^(\d+)\.(\d+)\.(\d+)$')
             if (-not $m.Success) { return $null }
@@ -60,7 +57,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           $index = Invoke-RestMethod -Uri 'https://ziglang.org/download/index.json'
-          $cur = '${{ steps.pinned.outputs.zig_version }}' -split '\.'
+          $cur = '${{ steps.lock.outputs.zig_version }}' -split '\.'
           $latest = $index.PSObject.Properties.Name | Where-Object { $_ -match '^\d+\.\d+\.\d+$' } | Sort-Object { [version]$_ } -Descending | Select-Object -First 1
           if ([version]$latest -le [version]$cur) { return }
           $title = "Update Zig to $latest"
@@ -71,12 +68,12 @@ jobs:
         if: steps.candidate.outputs.available == 'true'
         uses: mlugg/setup-zig@v2
         with:
-          version: ${{ steps.pinned.outputs.zig_version }}
+          version: ${{ steps.lock.outputs.zig_version }}
       - name: Setup .NET
         if: steps.candidate.outputs.available == 'true'
-        uses: actions/setup-dotnet@v4
+        uses: actions/setup-dotnet@v6
         with:
-          global-json-file: global.json
+          dotnet-version: '10.0.x'
       - name: Build baseline library
         if: steps.candidate.outputs.available == 'true'
         shell: pwsh
@@ -88,9 +85,9 @@ jobs:
         if: steps.candidate.outputs.available == 'true'
         shell: pwsh
         run: |
-          $v = Get-Content versions.json -Raw | ConvertFrom-Json
-          $v.zig = '${{ steps.candidate.outputs.latestPatch }}'
-          $v | ConvertTo-Json -Depth 5 | Set-Content versions.json -Encoding utf8NoBOM
+          $lock = Get-Content lock.json -Raw | ConvertFrom-Json
+          $lock.zig_version = '${{ steps.candidate.outputs.latestPatch }}'
+          $lock | ConvertTo-Json -Depth 5 | Set-Content lock.json -Encoding utf8NoBOM
       - name: Setup candidate Zig
         if: steps.candidate.outputs.available == 'true'
         uses: mlugg/setup-zig@v2
@@ -119,7 +116,7 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git checkout -B $branch
-          git add versions.json
+          git add lock.json
           git commit -m "chore: update Zig pin"
           git push --force-with-lease origin HEAD:$branch
           $body = "Verification: ${{ steps.verify.outcome }}`nGenerated library identical: ${{ steps.compare.outputs.identical }}"

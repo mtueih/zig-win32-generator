@@ -1,0 +1,32 @@
+# SPDX-License-Identifier: ISC
+name: Read lock
+description: Exposes the pinned toolchain and win32metadata values from lock.json as action outputs.
+
+inputs:
+  lock-file:
+    description: Path to the lock file, relative to the repository root.
+    required: false
+    default: lock.json
+
+outputs:
+  zig_version:
+    description: Pinned Zig version.
+    value: ${{ steps.read.outputs.zig_version }}
+  win32metadata_version:
+    description: Pinned win32metadata release version.
+    value: ${{ steps.read.outputs.win32metadata_version }}
+  win32metadata_nupkg_sha256:
+    description: SHA-256 of the pinned win32metadata nupkg.
+    value: ${{ steps.read.outputs.win32metadata_nupkg_sha256 }}
+
+runs:
+  using: composite
+  steps:
+    - id: read
+      shell: pwsh
+      run: |
+        $path = '${{ inputs.lock-file }}'
+        $lock = & (Join-Path $PWD 'tools/Get-Lock.ps1') -Path $path
+        "zig_version=$($lock.ZigVersion)" >> $env:GITHUB_OUTPUT
+        "win32metadata_version=$($lock.Win32metadataVersion)" >> $env:GITHUB_OUTPUT
+        "win32metadata_nupkg_sha256=$($lock.Win32metadataNupkgSha256)" >> $env:GITHUB_OUTPUT

@@ -14,34 +14,29 @@ jobs:
   update:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-      - name: Read pinned versions
-        id: versions
-        shell: pwsh
-        run: |
-          $v = Get-Content versions.json -Raw | ConvertFrom-Json
-          "zig_version=$($v.zig)" >> $env:GITHUB_OUTPUT
-          "win32metadata_version=$($v.win32metadata.version)" >> $env:GITHUB_OUTPUT
-          "win32metadata_nupkg_sha256=$($v.win32metadata.nupkgSha256)" >> $env:GITHUB_OUTPUT
-      - uses: actions/setup-dotnet@v4
+      - name: Read lock
+        id: lock
+        uses: ./.github/actions/read-lock
+      - uses: actions/setup-dotnet@v6
         with:
-          global-json-file: global.json
+          dotnet-version: '10.0.x'
       - uses: mlugg/setup-zig@v2
         with:
-          version: ${{ steps.versions.outputs.zig_version }}
-      - uses: actions/cache@v4
+          version: ${{ steps.lock.outputs.zig_version }}
+      - uses: actions/cache@v6
         with:
           path: .cache/win32metadata
-          key: win32metadata-${{ steps.versions.outputs.win32metadata_version }}-${{ steps.versions.outputs.win32metadata_nupkg_sha256 }}
+          key: win32metadata-${{ steps.lock.outputs.win32metadata_version }}-${{ steps.lock.outputs.win32metadata_nupkg_sha256 }}
       - name: Check upstream release
         id: check
         env:
           GITHUB_TOKEN: ${{ github.token }}
         shell: pwsh
         run: |
-          $result = & pwsh -NoProfile -File tools/Test-Win32MetadataUpdate.ps1 -CurrentVersion '${{ steps.versions.outputs.win32metadata_version }}'
+          $result = & pwsh -NoProfile -File tools/Test-Win32MetadataUpdate.ps1 -CurrentVersion '${{ steps.lock.outputs.win32metadata_version }}'
           $result | Set-Content -LiteralPath release-check.json -Encoding utf8NoBOM
           $obj = $result | ConvertFrom-Json
           "updateAvailable=$($obj.updateAvailable.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
@@ -68,10 +63,10 @@ jobs:
             Invoke-WebRequest -Uri $check.assetUrl -OutFile $temp
             $hash = (Get-FileHash -LiteralPath $temp -Algorithm SHA256).Hash.ToLowerInvariant()
           }
-          $v = Get-Content versions.json -Raw | ConvertFrom-Json
-          $v.win32metadata.version = [string]$check.latest
-          $v.win32metadata.nupkgSha256 = $hash
-          $v | ConvertTo-Json -Depth 5 | Set-Content versions.json -Encoding utf8NoBOM
+          $lock = Get-Content lock.json -Raw | ConvertFrom-Json
+          $lock.win32metadata_version = [string]$check.latest
+          $lock.win32metadata_nupkg_sha256 = $hash
+          $lock | ConvertTo-Json -Depth 5 | Set-Content lock.json -Encoding utf8NoBOM
           "version=$($check.latest)" >> $env:GITHUB_OUTPUT
           "sha256=$hash" >> $env:GITHUB_OUTPUT
           "releaseUrl=$($check.releaseUrl)" >> $env:GITHUB_OUTPUT
@@ -100,7 +95,7 @@ jobs:
           $title = "Update win32metadata to ${{ steps.candidate.outputs.version }}"
           $existing = gh issue list --state all --search "in:title `"$title`"" --json number --jq '.[0].number'
           $body = @"
-          Pinned: ${{ steps.versions.outputs.win32metadata_version }}
+          Pinned: ${{ steps.lock.outputs.win32metadata_version }}
           Candidate: ${{ steps.candidate.outputs.version }}
           Release: ${{ steps.candidate.outputs.releaseUrl }}
           nupkg SHA-256: ${{ steps.candidate.outputs.sha256 }}
@@ -123,7 +118,7 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git checkout -B $branch
-          git add versions.json
+          git add lock.json
           git commit -m "chore: update win32metadata pin"
           git push --force-with-lease origin HEAD:$branch
           $body = "Tracking issue: ${{ steps.issue.outputs.url }}`nVerification: ${{ steps.verify.outcome }}`nSafe additive API change: ${{ steps.api.outputs.safeAdditive }}"
@@ -137,7 +132,7 @@ jobs:
         run: gh pr merge "automation/win32metadata-${{ steps.candidate.outputs.version }}" --merge
       - name: Upload candidate package
         if: steps.check.outputs.updateAvailable == 'true' && steps.verify.outcome == 'success'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: win32-package-${{ steps.candidate.outputs.version }}
           path: zig-out/package
