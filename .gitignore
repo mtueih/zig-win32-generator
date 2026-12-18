@@ -1,7 +1,10 @@
 .zig-cache/
 zig-out/
 metadata/
+.cache/
 _regen/
 .abi-*/
 *.pdb
 __pycache__/
+bin/
+obj/

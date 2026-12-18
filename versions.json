@@ -1,0 +1,7 @@
+{
+  "zig": "0.17.1",
+  "win32metadata": {
+    "version": "71.0.52-preview",
+    "nupkgSha256": "1f1ea98e975ae864619267f4fd8e82b29e58f2658f1057b986a92af2355d1bb6"
+  }
+}
