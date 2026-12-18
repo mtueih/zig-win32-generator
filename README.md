@@ -2,32 +2,68 @@
 
 # zig-win32-generator
 
-Generator that turns Microsoft Win32 metadata (`Windows.Win32.winmd` plus `Microsoft.Direct3D.D3D12.winmd`) into per-namespace Zig bindings. ECMA-335 parsing is implemented in-house in `src/winmd.zig`; there is no third-party parser dependency. It only generates code; distribution is a separate repository (`zig-win32`) hosting the generated snapshot.
+Generator that turns a pinned [win32metadata](https://github.com/microsoft/win32metadata) release into Zig bindings. The input is the nupkg itself; every `.winmd` assembly in it is treated as an intermediate input. The generator only builds a Zig library source tree; a separate small tool assembles the minimal package consumed by the `zig-win32` distribution repository.
 
 ## Use
 
 ```powershell
-pwsh -NoProfile -File tools/win32-sdk-metadata.ps1 install
-$v = pwsh -NoProfile -File tools/win32-sdk-metadata.ps1 pinned-version
-zig build -Doptimize=ReleaseFast run -- metadata/Windows.Win32.winmd metadata/Microsoft.Direct3D.D3D12.winmd --out zig-out/win32 --version $v
-python tools/run_tests.py --determinism           # self-contained: generates locally, no dist repo
-pwsh -NoProfile -File tools/win32-sdk-metadata.ps1 check-update
+pwsh -NoProfile -File tools/Invoke-Win32Pipeline.ps1
+pwsh -NoProfile -File tools/Invoke-Tests.ps1 -Determinism
 ```
 
-`install` verifies an existing nupkg and reuses it if its SHA-256 matches; otherwise it removes the bad archive or downloads it, verifies SHA-256, and extracts the winmds. `check-update` exits with code 2 when a newer upstream release exists. `pinned-version` prints the pinned metadata version. Version pins: the Win32 metadata version and its nupkg SHA-256 live in `tools/win32-sdk-metadata.ps1`; `zig-version.txt` pins Zig. CI (`.github/workflows/ci.yml`) is self-contained.
+The pipeline writes:
 
-## Versioning
+```text
+.cache/win32metadata/       pinned nupkg cache
+zig-out/winmd/              extracted winmd assemblies and manifest
+zig-out/ir/                 neutral metadata IR
+zig-out/library/            pure Zig library source tree
+zig-out/package/            minimal Zig package
+zig-out/reports/            generation and API reports
+```
 
-- Both `zig-win32-generator` and the distribution repository `zig-win32` track the latest stable Zig release (pinned in `zig-version.txt`). No per-Zig-version snapshots are maintained.
-- `tools/win32-sdk-metadata.ps1` holds the pinned Win32 metadata version (a GitHub release tag without its `v` prefix) and the matching nupkg SHA-256. A newer release is adopted only after the generator verifies stably against it. Older metadata versions are not a support guarantee.
-- `GENERATION_REPORT.txt` records the metadata version used for a generated snapshot.
+Build steps are also exposed through `zig build run`, `zig build test`, `zig build check`, and `zig build verify`.
 
-## Naming and metadata fidelity
+## Architecture
 
-API names come verbatim from the Win32 metadata assemblies (`Windows.Win32.winmd` plus `Microsoft.Direct3D.D3D12.winmd`): namespaces, type names, fields, constants and function names are preserved. Only Zig keyword escaping (`@"..."`) and a small documented set of collision suffixes are applied. We do not follow marlersoft/zigwin32 renames.
+```text
+nupkg
+  → PowerShell extraction
+  → C# exporter using System.Reflection.Metadata
+  → neutral IR
+  → Zig semantic generator
+  → pure Zig library source
+  → generic package assembler
+```
+
+1. **Raw input.** `Get-Win32MetadataPackage.ps1` downloads the fixed nupkg URL derived from the pinned version to `.cache/win32metadata/`. An existing file is reused only when its SHA-256 matches; a mismatch is an error and the file is left untouched. There is no force flag and no silent overwrite.
+2. **Extraction and export.** `Expand-Win32MetadataPackage.ps1` enumerates all `.winmd` files in the package. The C# project in `exporter/WinmdExporter` uses `System.Reflection.Metadata` with Windows Runtime projections disabled and writes a strict, streaming IR. Every covered metadata row must be exported; unknown constructs fail instead of being ignored.
+3. **Semantic generation.** The Zig core reads the IR and produces `src/root.zig`, `src/zig.zig`, and `src/win32/**/*.zig`. It does not generate project files, README, LICENSE, or reports into the library tree.
+4. **Package assembly.** `New-ZigPackage.ps1` is version- and Win32-independent. Given any library tree with `src/root.zig`, it writes only `build.zig`, `build.zig.zon`, and `src/`.
+
+## Version pins
+
+`versions.json` is the single source of truth for the pinned Zig version and the win32metadata version/nupkg SHA-256. The upstream repository is fixed in the tools. `global.json` pins the .NET SDK used by the exporter.
+
+Update checks are separate from testing:
+
+- `Test-Win32MetadataUpdate.ps1` only reports the latest upstream release as JSON; an available update is not a failure.
+- `win32metadata-update.yml` creates a tracking issue and candidate PR, runs full verification, and only auto-merges safe additive candidate changes.
+- `zig-update.yml` treats patch updates as candidates and minor/major updates as manual migrations.
+- `verify.yml` runs only on pushes, pull requests, and manual dispatch.
+
+## Toolchain
+
+- Zig 0.17.1, pinned in `versions.json`.
+- .NET 10 SDK, pinned in `global.json`.
+- PowerShell 7 for all project tools.
+
+The generator itself is not host-restricted; the Windows x86_64 runtime smoke test requires a Windows-compatible host. CI runs on Windows.
 
 ## Verification
 
-`run_tests.py` generates into the git-ignored `zig-out/win32` directory, then compiles all 342 namespace modules for `x86-windows-gnu`, `x86_64-windows-gnu` and `aarch64-windows-gnu`. ABI layout facts are checked against the Windows SDK C headers with compile-time static assertions on all three targets. Architecture constraints are inherited from the metadata and propagated through referenced types.
+`Invoke-Tests.ps1` performs generation, determinism comparison, compile checks for all generated namespace modules on x86, x86_64, and aarch64, ABI layout assertions against Windows SDK headers, and a Windows runtime smoke test. Generated API reports are used by update automation to distinguish additive changes from changes to existing declarations.
 
-Rules: ISC license; one-line SPDX header per source file; bilingual READMEs; GPG-signed commits via `/git-repo-manager`; push only via git SSH.
+## Rules
+
+ISC license; one-line SPDX header per source file; bilingual READMEs; GPG-signed commits via `/git-repo-manager`; push only via git SSH.
