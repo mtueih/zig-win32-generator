@@ -59,11 +59,11 @@ pub fn build(b: *std.Build) void {
     const verify_step = b.step("verify", "Full self-contained verification including determinism");
     verify_step.dependOn(&verify_cmd.step);
 
-    const fetch_meta = b.addSystemCommand(&.{ "python", "tools/win32metadata.py", "fetch" });
-    const fetch_meta_step = b.step("fetch-metadata", "Fetch the pinned win32metadata release");
-    fetch_meta_step.dependOn(&fetch_meta.step);
+    const install_meta = b.addSystemCommand(&.{ "pwsh", "-NoProfile", "-File", "tools/win32-sdk-metadata.ps1", "install" });
+    const install_meta_step = b.step("install-metadata", "Install the pinned Windows SDK Win32 metadata");
+    install_meta_step.dependOn(&install_meta.step);
 
-    const check_meta = b.addSystemCommand(&.{ "python", "tools/win32metadata.py", "check" });
-    const check_meta_step = b.step("check-metadata", "Check GitHub for a newer win32metadata release");
-    check_meta_step.dependOn(&check_meta.step);
+    const check_meta_update = b.addSystemCommand(&.{ "pwsh", "-NoProfile", "-File", "tools/win32-sdk-metadata.ps1", "check-update" });
+    const check_meta_update_step = b.step("check-metadata-update", "Check GitHub for a newer Windows SDK Win32 metadata release");
+    check_meta_update_step.dependOn(&check_meta_update.step);
 }

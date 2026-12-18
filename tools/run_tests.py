@@ -13,8 +13,17 @@ import subprocess
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, os.path.join(ROOT, "tools"))
-from win32metadata import VERSION as METADATA_VERSION
+METADATA_TOOL = os.path.join(ROOT, "tools", "win32-sdk-metadata.ps1")
+
+
+def pinned_metadata_version():
+    return subprocess.check_output(
+        ["pwsh", "-NoProfile", "-File", METADATA_TOOL, "pinned-version"],
+        text=True,
+    ).strip()
+
+
+METADATA_VERSION = pinned_metadata_version()
 
 BINDINGS = os.path.join(ROOT, "zig-out", "win32")
 WINMDS = ["metadata/Windows.Win32.winmd", "metadata/Microsoft.Direct3D.D3D12.winmd"]

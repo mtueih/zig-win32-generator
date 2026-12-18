@@ -7,19 +7,19 @@
 ## 使用
 
 ```powershell
-python tools/win32metadata.py fetch
-$v = python tools/win32metadata.py version
+pwsh -NoProfile -File tools/win32-sdk-metadata.ps1 install
+$v = pwsh -NoProfile -File tools/win32-sdk-metadata.ps1 pinned-version
 zig build -Doptimize=ReleaseFast run -- metadata/Windows.Win32.winmd metadata/Microsoft.Direct3D.D3D12.winmd --out zig-out/win32 --version $v
 python tools/run_tests.py --determinism           # 自包含：只生成本地输出，不依赖分发仓库
-python tools/win32metadata.py check
+pwsh -NoProfile -File tools/win32-sdk-metadata.ps1 check-update
 ```
 
-版本固定：Win32 元数据版本及其 nupkg SHA-256 记录在 `tools/win32metadata.py` 中；`zig-version.txt` 锁定 Zig。CI（`.github/workflows/ci.yml`）同样自包含。
+`install` 校验已有 nupkg 的 SHA-256，通过则复用，否则删除损坏的包或下载新包，校验通过后解压 winmd。`check-update` 在上游出现更新版本时以退出码 2 结束。`pinned-version` 输出固定的元数据版本。版本固定：Win32 元数据版本及其 nupkg SHA-256 记录在 `tools/win32-sdk-metadata.ps1` 中；`zig-version.txt` 锁定 Zig。CI（`.github/workflows/ci.yml`）同样自包含。
 
 ## 版本策略
 
 - `zig-win32-generator` 与分发仓库 `zig-win32` 都只跟随最新稳定版 Zig（锁定在 `zig-version.txt`），不再维护按 Zig 版本切分的快照。
-- `tools/win32metadata.py` 中记录 Win32 元数据版本（GitHub release tag 去掉 `v` 前缀的字符串）以及对应的 nupkg SHA-256。只有验证生成稳定后，才会采用更新版本；不保证支持更旧的元数据版本。
+- `tools/win32-sdk-metadata.ps1` 中记录 Win32 元数据版本（GitHub release tag 去掉 `v` 前缀的字符串）以及对应的 nupkg SHA-256。只有验证生成稳定后，才会采用更新版本；不保证支持更旧的元数据版本。
 - 生成产物的 `GENERATION_REPORT.txt` 记录所用的元数据版本。
 
 ## 命名与元数据忠实度

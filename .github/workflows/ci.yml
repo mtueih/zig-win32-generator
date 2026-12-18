@@ -20,8 +20,8 @@ jobs:
       - uses: mlugg/setup-zig@v2
         with:
           version: ${{ steps.zv.outputs.version }}
-      - name: Fetch pinned metadata
-        run: python tools/win32metadata.py fetch
+      - name: Install pinned metadata
+        run: pwsh -NoProfile -File tools/win32-sdk-metadata.ps1 install
       - name: Full self-contained verification
         run: python tools/run_tests.py --determinism
 
@@ -30,8 +30,10 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Check for newer win32metadata
+      - name: Check for newer Windows SDK metadata
         shell: pwsh
         run: |
-          python tools/win32metadata.py check
-          if ($LASTEXITCODE -eq 2) { Write-Error "newer win32metadata available"; exit 2 }
+          pwsh -NoProfile -File tools/win32-sdk-metadata.ps1 check-update
+          $code = $LASTEXITCODE
+          if ($code -eq 2) { Write-Error "newer Windows SDK metadata available"; exit 2 }
+          exit $code
