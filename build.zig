@@ -4,31 +4,29 @@ const builtin = @import("builtin");
 
 pub fn build(b: *std.Build) void {
     // One exact Zig version keeps generated output byte-for-byte reproducible.
-    // Bump versions.json (and fix any std API changes) when moving to a newer Zig.
-    const Versions = struct {
-        zig: []const u8,
-        win32metadata: struct {
-            version: []const u8,
-            nupkgSha256: []const u8,
-        },
+    // Bump lock.json (and fix any std API changes) when moving to a newer Zig.
+    const Lock = struct {
+        zig_version: []const u8,
+        win32metadata_version: []const u8,
+        win32metadata_nupkg_sha256: []const u8,
     };
     const parsed = std.json.parseFromSlice(
-        Versions,
+        Lock,
         std.heap.page_allocator,
-        @embedFile("versions.json"),
+        @embedFile("lock.json"),
         .{ .ignore_unknown_fields = false },
     ) catch {
-        std.debug.print("invalid versions.json\n", .{});
-        @panic("invalid versions.json");
+        std.debug.print("invalid lock.json\n", .{});
+        @panic("invalid lock.json");
     };
     defer parsed.deinit();
-    const required = parsed.value.zig;
+    const required = parsed.value.zig_version;
     const v = std.SemanticVersion.parse(required) catch {
-        std.debug.print("invalid zig version in versions.json\n", .{});
-        @panic("invalid zig version in versions.json");
+        std.debug.print("invalid zig_version in lock.json\n", .{});
+        @panic("invalid zig_version in lock.json");
     };
     if (builtin.zig_version.order(v) != .eq) {
-        std.debug.print("zig version {s} is required (see versions.json)\n", .{required});
+        std.debug.print("zig version {s} is required (see lock.json)\n", .{required});
         @panic("unsupported Zig version");
     }
     const target = b.standardTargetOptions(.{});

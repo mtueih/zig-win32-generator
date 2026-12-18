@@ -43,7 +43,7 @@ nupkg
 
 ## Version pins
 
-`versions.json` is the single source of truth for the pinned Zig version and the win32metadata version/nupkg SHA-256. The upstream repository is fixed in the tools. `global.json` pins the .NET SDK used by the exporter.
+`lock.json` is the single source of truth for the pinned Zig version and win32metadata version/nupkg SHA-256. The upstream repository is fixed in the tools. The auxiliary C# exporter targets .NET 10 and does not add another pin to the lock file.
 
 Update checks are separate from testing:
 
@@ -54,8 +54,8 @@ Update checks are separate from testing:
 
 ## Toolchain
 
-- Zig 0.17.1, pinned in `versions.json`.
-- .NET 10 SDK, pinned in `global.json`.
+- Zig 0.17.1, pinned in `lock.json`.
+- .NET 10 SDK for the auxiliary exporter.
 - PowerShell 7 for all project tools.
 
 The generator itself is not host-restricted; the Windows x86_64 runtime smoke test requires a Windows-compatible host. CI runs on Windows.

@@ -8,14 +8,14 @@ No NuGet packages are used; `System.Reflection.Metadata` comes with the SDK/shar
 ## Build and run
 
 ```powershell
-# From the repository root (global.json pins SDK 10.0.405):
+# From the repository root (the exporter targets .NET 10):
 dotnet run --project exporter/WinmdExporter -c Release -- --manifest <assemblies.json> --out <ir-dir>
 # Or invoke the built DLL:
 dotnet exporter/WinmdExporter/bin/Release/net10.0/WinmdExporter.dll --manifest ... --out ...
 ```
 
-Use any .NET SDK installation that satisfies `global.json`; `tools/Invoke-Win32Pipeline.ps1` probes
-`DOTNET_ROOT`, `PATH`, and common SDK locations, and fails with a clear error when none has an SDK.
+Use any .NET 10 SDK; `tools/Invoke-Win32Pipeline.ps1` probes `DOTNET_ROOT`, `PATH`, and common
+SDK locations, and fails with a clear error when no .NET 10 SDK is installed.
 
 Other modes: `--self-test`, `--help`. Errors print `export failed: <contextual message>` to stderr
 and exit nonzero (1 export failure, 2 CLI usage). A failed export removes `manifest.json` so a

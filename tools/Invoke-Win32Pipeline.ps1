@@ -6,7 +6,7 @@ Runs the four-stage win32metadata-to-Zig-package pipeline.
 #>
 [CmdletBinding()]
 param(
-    [string]$VersionsPath = (Join-Path (Split-Path -Parent $PSScriptRoot) 'versions.json'),
+    [string]$LockPath = (Join-Path (Split-Path -Parent $PSScriptRoot) 'lock.json'),
     [string]$CacheDir = (Join-Path (Split-Path -Parent $PSScriptRoot) '.cache/win32metadata'),
     [string]$WinmdDir = (Join-Path (Split-Path -Parent $PSScriptRoot) 'zig-out/winmd'),
     [string]$IrDir = (Join-Path (Split-Path -Parent $PSScriptRoot) 'zig-out/ir'),
@@ -39,17 +39,17 @@ function Resolve-Dotnet {
     $candidates += 'C:\Program Files\dotnet\dotnet.exe'
     foreach ($candidate in ($candidates | Where-Object { $_ -and (Test-Path -LiteralPath $_ -PathType Leaf) } | Select-Object -Unique)) {
         $sdks = & $candidate --list-sdks 2>$null
-        if ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace(($sdks | Out-String))) {
+        if ($LASTEXITCODE -eq 0 -and ($sdks | Select-String -Pattern '^10\.' -Quiet)) {
             return $candidate
         }
     }
-    throw 'A .NET SDK is required but was not found. Install the version pinned by global.json.'
+    throw 'A .NET 10 SDK is required by the exporter but was not found.'
 }
 
-$versions = Get-Content -LiteralPath $VersionsPath -Raw | ConvertFrom-Json
-$metadataVersion = [string]$versions.win32metadata.version
-$nupkgSha256 = [string]$versions.win32metadata.nupkgSha256
-$zigVersion = [string]$versions.zig
+$lock = & (Join-Path $PSScriptRoot 'Get-Lock.ps1') -Path $LockPath
+$metadataVersion = $lock.Win32metadataVersion
+$nupkgSha256 = $lock.Win32metadataNupkgSha256
+$zigVersion = $lock.ZigVersion
 
 $null = New-Item -ItemType Directory -Path $ReportDir -Force
 

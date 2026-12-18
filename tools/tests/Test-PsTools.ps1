@@ -8,10 +8,10 @@ $ProgressPreference = 'SilentlyContinue'
 
 $repoRoot = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 $toolsDir = Join-Path $repoRoot 'tools'
-$versions = Get-Content -LiteralPath (Join-Path $repoRoot 'versions.json') -Raw | ConvertFrom-Json
-$pinnedVersion = [string]$versions.win32metadata.version
-$pinnedHash = ([string]$versions.win32metadata.nupkgSha256).ToLowerInvariant()
-$minZig = [string]$versions.zig
+$lock = & (Join-Path $toolsDir 'Get-Lock.ps1') -Path (Join-Path $repoRoot 'lock.json')
+$pinnedVersion = $lock.Win32metadataVersion
+$pinnedHash = $lock.Win32metadataNupkgSha256
+$minZig = $lock.ZigVersion
 
 $script:TempRoots = [System.Collections.Generic.List[string]]::new()
 $script:Passed = 0

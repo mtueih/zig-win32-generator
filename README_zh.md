@@ -43,7 +43,7 @@ nupkg
 
 ## 版本锚定
 
-`versions.json` 是 Zig 版本及 win32metadata 版本、nupkg SHA-256 的唯一事实来源。上游仓库固定在工具中。`global.json` 固定导出器使用的 .NET SDK。
+`lock.json` 是 Zig 版本及 win32metadata 版本、nupkg SHA-256 的唯一事实来源。上游仓库固定在工具中。辅助 C# 导出器面向 .NET 10，不再为它增加锁文件字段。
 
 更新检查与测试分离：
 
@@ -54,8 +54,8 @@ nupkg
 
 ## 工具链
 
-- Zig 0.17.1，固定在 `versions.json`。
-- .NET 10 SDK，固定在 `global.json`。
+- Zig 0.17.1，固定在 `lock.json`。
+- 辅助导出器使用 .NET 10 SDK。
 - PowerShell 7，用于所有项目工具脚本。
 
 生成器本身不限制宿主平台；Windows x86_64 runtime smoke test 需要 Windows 兼容宿主。CI 在 Windows 上运行。
