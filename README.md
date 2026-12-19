@@ -1,71 +1,159 @@
 <div align="right">
 
-**English** | [简体中文](README_zh.md)
+**English** | [简体中文](README.zh-CN.md)
 
 </div>
 
 # zig-win32-generator
 
-Generate Zig bindings for the Windows Win32 API from a pinned [`win32metadata`](https://github.com/microsoft/win32metadata) release.
+Generate reproducible, cross-architecture Zig bindings for the Win32 API from a pinned [`win32metadata`](https://github.com/microsoft/win32metadata) release. The generator keeps declaration fidelity and verifies ABI facts instead of claiming an automatically proven "full Win32" surface.
 
-This repository contains the generator only. It produces a minimal Zig package; generated snapshots are distributed by [`zig-win32`](https://github.com/mtueih/zig-win32).
+This repository maintains the generator, pipeline, and a small hand-written runtime. Pre-generated binding snapshots are distributed by [`zig-win32`](https://github.com/mtueih/zig-win32). The output is a low-level projection: Win32 namespaces, types, calling conventions, and explicit layout are preserved; no high-level abstraction is added.
 
-## Requirements
-
-- Windows (development and CI)
-- PowerShell 7
-- Zig `0.17.1`, pinned in `lock.json`
-- .NET 10 SDK for the C# metadata exporter
-
-## Quick start
-
-```powershell
-pwsh -NoProfile -File tools/Invoke-Win32Pipeline.ps1
-pwsh -NoProfile -File tools/Invoke-Tests.ps1 -Determinism
-```
-
-The final package is written to `zig-out/package`:
+## 1. Architecture
 
 ```text
-zig-out/package/
-├── build.zig
-├── build.zig.zon
-└── src/
-    ├── root.zig
-    ├── zig.zig
-    └── win32/
+Pinned win32metadata nupkg (version + SHA-256)
+               │
+     download, cache, SHA-256 verify
+               ▼
+        extract all WinMD files
+               ▼
+   WinmdExporter: WinMD → JSON Lines IR v2
+               ▼
+     Zig generator: IR → Zig library tree
+               ▼
+   packager: add build.zig / build.zig.zon / LICENSE
+               ▼
+   compile, ABI cross-check, runtime smoke tests
 ```
 
-Equivalent Zig build steps: `zig build run`, `zig build test`, `zig build check`, and `zig build verify`.
+A **library** is a tree containing only `src`; a **package** is that library plus Zig build files and the license.
 
-## Pipeline
+| Module | Responsibility |
+| --- | --- |
+| `src/main.zig` | CLI, IR load, lowering, diagnostics, output. |
+| `src/layout.zig` | Layout model: size, alignment and field offset predictions shared by the emitter and the self-verification pass. |
+| `src/naming.zig` | Identifier escaping and namespace-path conversion. |
+| `src/ir.zig` | Strict loader for manifest/records/types/signatures/attributes; accepts legacy v1 and v2 IR. |
+| `src/lower.zig` | Type database: nesting, constants, COM bases, layout, architecture masks. |
+| `src/zigtype.zig` | Metadata type → Zig type rendering (COM interfaces are optional pointers). |
+| `src/overrides.zig` | Native projections, calling conventions, audited layout overrides. |
+| `src/emit.zig` | Emits declarations, reports, and ABI-aware API inventory. |
+| `runtime/zig.zig` | Hand-written helpers: `HRESULT`, `COLORREF`, strict GUID parsing. |
 
-1. **Raw input** — `tools/Get-Win32MetadataPackage.ps1` downloads the pinned nupkg from its GitHub release into `.cache/win32metadata/`. An existing file is reused only when its SHA-256 matches; a mismatch is an error and leaves the file untouched. No force flag is provided.
-2. **Unpack and export** — `tools/Expand-Win32MetadataPackage.ps1` extracts every `.winmd` in the package. `exporter/WinmdExporter` reads them with `System.Reflection.Metadata` (Windows Runtime projections disabled) and writes deterministic JSON Lines IR. Unsupported or unknown constructs fail instead of being skipped.
-3. **Generate** — the Zig core reads the IR and emits only `src/root.zig`, `src/zig.zig`, and `src/win32/**/*.zig`. Reports and API inventories are written outside the library tree.
-4. **Package** — `tools/New-ZigPackage.ps1` is independent of Win32 and of the pinned versions. Given a library source tree containing `src/root.zig`, it adds only `build.zig` and `build.zig.zon`.
+`exporter/WinmdExporter` writes IR v2 (`manifest.json` + `records.jsonl`). v2 adds `schemaVersion`/`formatVersion`, full named identity for custom modifiers, and `systemType`; v1 is accepted for compatibility with strict shape checks. See [exporter/README.md](exporter/README.md) for the schema.
 
-## Pins and updates
+## 2. Requirements
 
-`lock.json` is the single source of truth for the two project pins:
+- Windows; PowerShell 7.
+- Exact Zig version in [lock.json](lock.json).
+- .NET 10 SDK for the exporter.
+- Network access for the first metadata download or update checks.
 
-```json
-{
-  "zig_version": "0.17.1",
-  "win32metadata_version": "71.0.52-preview",
-  "win32metadata_nupkg_sha256": "1f1ea98e975ae864619267f4fd8e82b29e58f2658f1057b986a92af2355d1bb6"
-}
+## 3. Source workflow
+
+```powershell
+# Full pipeline: download → export → generate → package
+pwsh -NoProfile -File tools/Invoke-Win32Pipeline.ps1
+
+# Generate from an existing IR (no download/export)
+zig build run -- --ir zig-out/ir --out zig-out/library \
+  --api-report zig-out/reports/api.json \
+  --generation-report zig-out/reports/generation.json
+
+# Inspect a type without generating
+zig build run -- --ir zig-out/ir --find FILE_INFO_BY_HANDLE_CLASS
+
+# Standalone exporter self-tests
+dotnet run --project exporter/WinmdExporter -c Release -- --self-test
+
+# Standalone exporter
+dotnet run --project exporter/WinmdExporter -c Release -- \
+  --manifest zig-out/winmd/assemblies.json --out zig-out/ir
 ```
 
-- `tools/Test-Win32MetadataUpdate.ps1` only reports upstream release information as JSON; an available update is not an error.
-- `win32metadata-update.yml` creates a tracking issue and a candidate PR, verifies it, and auto-merges only safe additive changes.
-- `zig-update.yml` prepares patch candidates automatically; minor and major updates are left for manual migration.
-- `verify.yml` runs on pushes, pull requests, and manual dispatch only.
+The `win32zig` executable has a single generation interface (there are no `generate`/`gen`/`package`/`check-update` subcommands):
 
-## Verification
+| Argument | Purpose |
+| --- | --- |
+| `--ir <dir>` | Required. IR directory containing `manifest.json` and `records.jsonl`. |
+| `--out <dir>` | Required unless `--find` is used. Library root; writes `src/**`. |
+| `--api-report <path>` | Optional ABI-aware API inventory JSON. |
+| `--generation-report <path>` | Optional generation statistics and diagnostics JSON. |
+| `--find <name>` | Print matching TypeDef diagnostics and exit without writing files. |
 
-`tools/Invoke-Tests.ps1` checks deterministic generation, compiles every generated namespace for `x86-windows-gnu`, `x86_64-windows-gnu`, and `aarch64-windows-gnu`, verifies ABI layout facts against the Windows SDK headers, and runs an x86_64 Windows runtime smoke test.
+Packaging is a separate PowerShell tool:
 
-## License
+```powershell
+pwsh -NoProfile -File tools/New-ZigPackage.ps1 \
+  -LibraryDir zig-out/library -OutputDir zig-out/package \
+  -Name win32 -Version 0.1.0 \
+  -Fingerprint 0xb50ba1d100000001 -MinimumZigVersion 0.17.1
+```
 
-ISC. See [LICENSE](LICENSE).
+It copies `src`, adds `build.zig`/`build.zig.zon`/`win32-manifest.json`, and includes the repository `LICENSE`. The manifest records the binding version, metadata version and Zig version triple, so a downstream consumer can tell exactly what produced the package. The package build files are Win32-agnostic.
+
+## 4. Verification
+
+```powershell
+# Quick: generation, ABI cross-check, runtime smoke tests (x86_64 Windows)
+pwsh -NoProfile -File tools/Invoke-Tests.ps1 -Quick
+
+# Add all-namespace compile checks for x86, x86_64, aarch64
+pwsh -NoProfile -File tools/Invoke-Tests.ps1
+
+# Add byte-for-byte determinism comparison
+pwsh -NoProfile -File tools/Invoke-Tests.ps1 -Determinism
+
+# Tool-level tests
+pwsh -NoProfile -File tools/tests/Test-PsTools.ps1
+pwsh -NoProfile -File tools/tests/Invoke-VerifyToolTests.ps1
+pwsh -NoProfile -File tools/tests/Test-CiGovernance.ps1
+pwsh -NoProfile -File tools/tests/Test-IrSchema.ps1
+```
+
+Equivalent Zig build steps: `zig build test` (`-Quick`), `zig build check` (default), `zig build verify` (`-Determinism`).
+
+### Layout self-verification
+
+The generator predicts the size, alignment and field offsets of every generated record with the model in `src/layout.zig`. A prediction is only a hypothesis: **the Zig compiler decides**. Each prediction is written into a per-namespace `_layout_assertions.zig` file as a comptime assertion, and `src/root.zig` imports those files, so compiling the generated tree proves or disproves the model.
+
+```text
+src/layout.zig  ──predicts──▶  src/win32/<ns>/<ns>_layout_assertions.zig
+                                          │
+                                          ▼
+                       Zig compiler evaluates @sizeOf / @alignOf / @offsetOf
+                                          │
+                        mismatch ──▶ @compileError, the build fails
+```
+
+This turns layout from a claim into a checked fact:
+
+- Every record in the tree is covered, not a curated sample. A layout defect fails the build of the published package instead of shipping a binding whose field offsets disagree with the Windows ABI.
+- The assertion files are ordinary Zig sources, so `tools/Test-AllNamespaces.ps1` compiles them for every supported target along with the rest of the tree.
+- A disagreement names the record, the fact (size, alignment or offset), and both values, so the report says which model rule was wrong.
+
+The assertions do not replace the C oracle below: they prove the generated binding matches the generator's model, while the C oracle compares that model with the Windows SDK headers.
+
+### What the ABI oracle covers
+
+`tools/Test-Abi.ps1` compares Zig comptime facts with Windows SDK C headers for a curated high-risk sample: core structs, VARIANT/DECIMAL/CY unions, packing boundaries, architecture-selected records, SIMD alignment, and exported function signatures (including COM interface pointers). It writes `zig-out/reports/abi.json` with per-target results, evidence, and an explicit `uncovered` list.
+
+**Scope limits (honest by design):**
+
+- The sample is not exhaustive. A passing run does not prove every generated declaration is ABI-correct. The layout assertions above cover the generated tree in full, but they compare the generator against the Zig compiler, not against the SDK headers.
+- SIMD alignment facts absent from metadata (`M128A`, `ARM64_NT_NEON128`) use a closed, audited override; the report marks evidence dynamically. `ARM64_NT_CONTEXT` is only emitted for x86/x64 because that is what the pinned metadata declares; aarch64 coverage is reported as a metadata gap, not invented.
+- Some metadata `ClassLayout` packing values disagree with SDK C layout (for example `IPV6_ADDRESS_EX`); affected facts are excluded from the C oracle and reported as gaps rather than silently forcing either side.
+- Anonymous nested unions are checked via the parent extent and synthetic equivalent C structures; no nonexistent C typedef is assumed.
+- COM arrays use capacity checks in the runtime test, but the generator still emits raw ABI signatures; ergonomic wrappers are not generated.
+
+## 5. Pins and update policy
+
+`lock.json` pins the binding version, the Zig version, the metadata version, and the nupkg SHA-256. The scheduled update workflows only **propose** candidates: they create a commit/PR with the candidate SHA, verification result, and review signal. They never merge. The metadata API diff (`tools/Compare-Win32Api.ps1`) validates schema-v2 reports with per-architecture variants and ABI details; unknown schemas, missing details, layout/calling-convention/constant/architecture changes require manual review. `safeAdditive` is advisory, not merge authorization.
+
+Repository administrators must configure branch protection, the required `verify` check, and human approval on the candidate head; see [.github/CI-GOVERNANCE.md](.github/CI-GOVERNANCE.md). External actions are pinned to full commit SHAs and updated by Dependabot.
+
+## 6. License
+
+ISC. See [LICENSE](LICENSE). Generated packages include this license and the [third-party notices](THIRD-PARTY-NOTICES.md) for the upstream metadata they are derived from.
