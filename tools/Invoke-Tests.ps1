@@ -8,7 +8,7 @@ Runs the self-contained generator verification suite.
 Skips the all-namespace compile check.
 
 .PARAMETER Determinism
-Generates a second library tree from the same IR and compares every file.
+Generates second library and package trees from the same IR and compares every file.
 #>
 [CmdletBinding()]
 param(
@@ -63,11 +63,77 @@ function Compare-LibraryTrees {
     Write-Output "determinism OK: $($fa.Count) files identical"
 }
 
+function Compare-PackageTrees {
+    param([string]$A, [string]$B)
+    function Read-PackageTree {
+        param([string]$Base)
+        $map = @{}
+        foreach ($file in Get-ChildItem -LiteralPath $Base -Recurse -File -Force) {
+            $rel = [System.IO.Path]::GetRelativePath($Base, $file.FullName).Replace('\', '/')
+            $map[$rel] = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash
+        }
+        return $map
+    }
+    $fa = Read-PackageTree $A
+    $fb = Read-PackageTree $B
+    $keys = @($fa.Keys) + @($fb.Keys) | Sort-Object -Unique
+    $bad = @()
+    foreach ($key in $keys) {
+        if (-not $fa.ContainsKey($key) -or -not $fb.ContainsKey($key) -or $fa[$key] -ne $fb[$key]) { $bad += $key }
+    }
+    if ($bad.Count -gt 0) {
+        throw "non-deterministic package output: $($bad[0..([Math]::Min(19, $bad.Count - 1))] -join ', ')"
+    }
+    Write-Output "package determinism OK: $($fa.Count) files identical"
+}
+
+function Get-PackageSnapshot {
+    param([string]$Base)
+    $snapshot = @{}
+    $basePath = [System.IO.Path]::GetFullPath($Base)
+    foreach ($directory in [System.IO.Directory]::EnumerateDirectories($basePath, '*', [System.IO.SearchOption]::AllDirectories)) {
+        $relative = [System.IO.Path]::GetRelativePath($basePath, $directory).Replace('\', '/')
+        $snapshot["d:$relative"] = 'directory'
+    }
+    foreach ($file in [System.IO.Directory]::EnumerateFiles($basePath, '*', [System.IO.SearchOption]::AllDirectories)) {
+        $relative = [System.IO.Path]::GetRelativePath($basePath, $file).Replace('\', '/')
+        $snapshot["f:$relative"] = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash
+    }
+    return $snapshot
+}
+
+function Copy-PackageForVerification {
+    param([string]$Source, [string]$Destination)
+    $excludedDirectoryNames = @('.zig-cache', '.cache', 'b', 'h', 'o', 'tmp', 'z')
+    $excludedExtensions = @('.exe', '.pdb', '.obj', '.o', '.tmp')
+    [void][System.IO.Directory]::CreateDirectory($Destination)
+    $sourcePrefix = [System.IO.Path]::GetFullPath($Source).TrimEnd([System.IO.Path]::DirectorySeparatorChar) + [System.IO.Path]::DirectorySeparatorChar
+    foreach ($directory in [System.IO.Directory]::EnumerateDirectories($Source, '*', [System.IO.SearchOption]::AllDirectories)) {
+        $relative = $directory.Substring($sourcePrefix.Length)
+        $segments = $relative -split '[\\/]'
+        if (@($segments | Where-Object { $_ -in $excludedDirectoryNames }).Count -gt 0) { continue }
+        [void][System.IO.Directory]::CreateDirectory((Join-Path $Destination $relative))
+    }
+    foreach ($file in [System.IO.Directory]::EnumerateFiles($Source, '*', [System.IO.SearchOption]::AllDirectories)) {
+        $relative = $file.Substring($sourcePrefix.Length)
+        $segments = $relative -split '[\\/]'
+        $leaf = [System.IO.Path]::GetFileName($file)
+        if (@($segments | Where-Object { $_ -in $excludedDirectoryNames }).Count -gt 0 -or
+            $leaf -match '^_runtime_test\.' -or [System.IO.Path]::GetExtension($file) -in $excludedExtensions -or
+            $leaf -match '\.(?:tmp|temp)$') { continue }
+        $destinationFile = Join-Path $Destination $relative
+        [void][System.IO.Directory]::CreateDirectory([System.IO.Path]::GetDirectoryName($destinationFile))
+        [System.IO.File]::Copy($file, $destinationFile, $false)
+    }
+}
+
 & (Join-Path $PSScriptRoot 'Invoke-Win32Pipeline.ps1') | Out-Null
+if ($LASTEXITCODE -ne 0) { throw 'win32 pipeline failed' }
 
 if ($Determinism) {
     $other = Join-Path $root '_regen/library'
-    if (Test-Path -LiteralPath $other) { Remove-Item -LiteralPath $other -Recurse -Force }
+    $otherPackage = Join-Path $root '_regen/package'
+    if (Test-Path -LiteralPath (Join-Path $root '_regen')) { Remove-Item -LiteralPath (Join-Path $root '_regen') -Recurse -Force }
     try {
         Invoke-Native 'zig' @(
             'build', 'run', '--',
@@ -77,6 +143,13 @@ if ($Determinism) {
             '--generation-report', (Join-Path $root '_regen/generation.json')
         )
         Compare-LibraryTrees -A $libraryDir -B $other
+        $lock = & (Join-Path $PSScriptRoot 'Get-Lock.ps1')
+        & (Join-Path $PSScriptRoot 'New-ZigPackage.ps1') `
+            -LibraryDir $other -OutputDir $otherPackage -Name 'win32' `
+            -Version $lock.BindingVersion -Fingerprint '0xb50ba1d100000001' `
+            -MinimumZigVersion $lock.ZigVersion
+        & (Join-Path $PSScriptRoot 'Test-PackageHygiene.ps1') -PackageDir $otherPackage | Out-Null
+        Compare-PackageTrees -A $packageDir -B $otherPackage
     } finally {
         if (Test-Path -LiteralPath (Join-Path $root '_regen')) {
             Remove-Item -LiteralPath (Join-Path $root '_regen') -Recurse -Force
@@ -84,29 +157,48 @@ if ($Determinism) {
     }
 }
 
-if (-not $Quick) {
-    & (Join-Path $PSScriptRoot 'Test-AllNamespaces.ps1') -BindingsDir $packageDir -Jobs 6
-    if ($LASTEXITCODE -ne 0) { throw 'all-namespace compile check failed' }
-}
-
-& (Join-Path $PSScriptRoot 'Test-Abi.ps1') -BindingsDir (Join-Path $packageDir 'src')
-if ($LASTEXITCODE -ne 0) { throw 'ABI check failed' }
-
-$runtimeDir = Join-Path $packageDir 'src'
-$dst = Join-Path $runtimeDir '_runtime_test.zig'
-$exe = Join-Path $runtimeDir '_runtime_test.exe'
-Copy-Item -LiteralPath (Join-Path $root 'test/runtime_test.zig') -Destination $dst -Force
+$null = & (Join-Path $PSScriptRoot 'Test-PackageHygiene.ps1') -PackageDir $packageDir
+$packageSnapshot = Get-PackageSnapshot -Base $packageDir
+$verifyRoot = Join-Path $root 'zig-out/_verify'
+$verifyPackage = Join-Path $verifyRoot ('package-' + [guid]::NewGuid().ToString('N'))
 try {
-    Invoke-Native 'zig' @(
-        'build-exe', '-target', 'x86_64-windows-gnu',
-        "-femit-bin=$exe", '_runtime_test.zig'
-    ) -WorkingDirectory $runtimeDir
-    & $exe
-    if ($LASTEXITCODE -ne 0) { throw 'runtime smoke test failed' }
+    [void][System.IO.Directory]::CreateDirectory($verifyRoot)
+    Copy-PackageForVerification -Source $packageDir -Destination $verifyPackage
+    if (-not $Quick) {
+        & (Join-Path $PSScriptRoot 'Test-AllNamespaces.ps1') -BindingsDir $verifyPackage -Jobs 6
+        if ($LASTEXITCODE -ne 0) { throw 'all-namespace compile check failed' }
+    }
+
+    & (Join-Path $PSScriptRoot 'Test-Abi.ps1') -BindingsDir $verifyPackage
+    if ($LASTEXITCODE -ne 0) { throw 'ABI check failed' }
+
+    $runtimeDir = Join-Path $verifyPackage 'src'
+    $dst = Join-Path $runtimeDir '_runtime_test.zig'
+    $exe = Join-Path $runtimeDir '_runtime_test.exe'
+    Copy-Item -LiteralPath (Join-Path $root 'test/runtime_test.zig') -Destination $dst -Force
+    try {
+        Invoke-Native 'zig' @(
+            'build-exe', '-target', 'x86_64-windows-gnu',
+            "-femit-bin=$exe", '_runtime_test.zig'
+        ) -WorkingDirectory $runtimeDir
+        & $exe
+        if ($LASTEXITCODE -ne 0) { throw 'runtime smoke test failed' }
+    } finally {
+        foreach ($path in @($dst, $exe, "$exe.pdb")) {
+            if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Force }
+        }
+    }
 } finally {
-    foreach ($path in @($dst, $exe, "$exe.pdb")) {
-        if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Force }
+    if (Test-Path -LiteralPath $verifyPackage) { Remove-Item -LiteralPath $verifyPackage -Recurse -Force }
+    if (Test-Path -LiteralPath $verifyRoot -PathType Container -and @(Get-ChildItem -LiteralPath $verifyRoot -Force).Count -eq 0) {
+        Remove-Item -LiteralPath $verifyRoot -Force
+    }
+    $packageAfter = Get-PackageSnapshot -Base $packageDir
+    $snapshotKeys = @($packageSnapshot.Keys) + @($packageAfter.Keys) | Sort-Object -Unique
+    foreach ($key in $snapshotKeys) {
+        if (-not $packageSnapshot.ContainsKey($key) -or -not $packageAfter.ContainsKey($key) -or $packageSnapshot[$key] -ne $packageAfter[$key]) {
+            throw "verification modified packaged output: $key"
+        }
     }
 }
-
 Write-Output 'all checks passed'

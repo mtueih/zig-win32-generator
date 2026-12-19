@@ -10,6 +10,7 @@ $repoRoot = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 $toolsDir = Join-Path $repoRoot 'tools'
 $lock = & (Join-Path $toolsDir 'Get-Lock.ps1') -Path (Join-Path $repoRoot 'lock.json')
 $pinnedVersion = $lock.Win32metadataVersion
+$bindingVersion = $lock.BindingVersion
 $pinnedHash = $lock.Win32metadataNupkgSha256
 $minZig = $lock.ZigVersion
 
@@ -72,12 +73,6 @@ function Get-Sha256 {
     return (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()
 }
 
-function Get-NumericVersionCore {
-    param([Parameter(Mandatory = $true)][string]$Value)
-    $withoutV = $Value -replace '^v', ''
-    return [version](($withoutV -split '-')[0])
-}
-
 function New-ZipWithEntries {
     param(
         [Parameter(Mandatory = $true)][string]$Path,
@@ -112,6 +107,68 @@ function Invoke-Zig {
         $exitCode = $LASTEXITCODE
         return [pscustomobject]@{ ExitCode = $exitCode; Text = ($lines -join "`n") }
     } finally { Pop-Location }
+}
+
+function New-ApiReport {
+    param(
+        [Parameter(Mandatory = $true)][string]$Path,
+        [Parameter(Mandatory = $true)][object[]]$Declarations,
+        [int]$SchemaVersion = 2
+    )
+    [System.IO.File]::WriteAllText($Path, ([pscustomobject]@{
+        schemaVersion = $SchemaVersion
+        declarations = $Declarations
+    } | ConvertTo-Json -Depth 10))
+}
+
+function New-ApiDeclaration {
+    param(
+        [string]$Id = 'record:Example:Value',
+        [string]$Kind = 'record',
+        [string]$Signature = 'layout=sequential;pack=default;union=false;fields{x:u32}',
+        [string]$Arch = '7',
+        [object[]]$Variants = @()
+    )
+    if ($Variants.Count -eq 0) {
+        $Variants = @([pscustomobject]@{ arch = $Arch; signature = $Signature })
+    }
+    $idParts = $Id -split ':', 3
+    return [pscustomobject]@{
+        id = $Id
+        kind = $Kind
+        namespace = $idParts[1]
+        name = $idParts[2]
+        signature = $Signature
+        arch = $Arch
+        variants = $Variants
+    }
+}
+
+function Invoke-MockedUpdateCheck {
+    param(
+        [Parameter(Mandatory = $true)][string]$CurrentVersion,
+        [Parameter(Mandatory = $true)][object[]]$Releases
+    )
+    $fixturePath = Join-Path $script:SharedRoot ('releases-' + [guid]::NewGuid().ToString('N') + '.json')
+    $wrapperPath = Join-Path $script:SharedRoot ('update-check-' + [guid]::NewGuid().ToString('N') + '.ps1')
+    [System.IO.File]::WriteAllText($fixturePath, (@($Releases) | ConvertTo-Json -Depth 8))
+    $toolPath = Join-Path $toolsDir 'Test-Win32MetadataUpdate.ps1'
+    $wrapper = @(
+        '$ErrorActionPreference = "Stop"',
+        ('$releaseFixture = ' + "'" + $fixturePath.Replace("'", "''") + "'"),
+        'function Invoke-RestMethod {',
+        '    param([string]$Uri, [hashtable]$Headers, [string]$Method, [string]$ResponseHeadersVariable)',
+        '    Set-Variable -Name $ResponseHeadersVariable -Value @{} -Scope 1',
+        '    return Get-Content -LiteralPath $releaseFixture -Raw | ConvertFrom-Json',
+        '}',
+        ('& "' + $toolPath.Replace('"', '`"') + '" -CurrentVersion "' + $CurrentVersion.Replace('"', '`"') + '"')
+    ) -join "`n"
+    [System.IO.File]::WriteAllText($wrapperPath, $wrapper)
+    $lines = @(& pwsh -NoProfile -File $wrapperPath 2>&1)
+    $exitCode = $LASTEXITCODE
+    [System.IO.File]::Delete($fixturePath)
+    [System.IO.File]::Delete($wrapperPath)
+    return [pscustomobject]@{ ExitCode = $exitCode; Output = ($lines -join "`n") }
 }
 
 function Pass-Test {
@@ -263,9 +320,10 @@ try {
             [void][System.IO.Directory]::CreateDirectory((Join-Path $lib 'src\sub'))
             [System.IO.File]::WriteAllText((Join-Path $lib 'src\root.zig'), "pub fn answer() u32 { return 42; }`n")
             [System.IO.File]::WriteAllText((Join-Path $lib 'src\sub\helper.zig'), "pub const value: u32 = 7;`n")
-            foreach ($decoy in @('README.md', 'LICENSE', 'GENERATION_REPORT.txt', 'extra.txt')) {
+            foreach ($decoy in @('README.md', 'GENERATION_REPORT.txt', 'extra.txt')) {
                 [System.IO.File]::WriteAllText((Join-Path $lib $decoy), 'must not be copied')
             }
+            [System.IO.File]::WriteAllText((Join-Path $lib 'LICENSE'), 'library-local license must not replace the repository license')
 
             $pkgArgs = @('-LibraryDir', $lib, '-Name', 'toy', '-Version', '0.1.0', '-Fingerprint', '0x6705a76e0de2c94e', '-MinimumZigVersion', $minZig)
             $out1 = Join-Path $root 'toy1'
@@ -275,25 +333,34 @@ try {
             $second = Invoke-Tool 'New-ZigPackage.ps1' -Arguments ($pkgArgs + @('-OutputDir', $out2))
             Assert-True ($second.ExitCode -eq 0) "second package generation failed: $($second.Stderr)"
 
-            $expectedFiles = @('build.zig', 'build.zig.zon', 'src/root.zig', 'src/sub/helper.zig')
+            $expectedFiles = @('build.zig', 'build.zig.zon', 'LICENSE', 'src/root.zig', 'src/sub/helper.zig', 'THIRD-PARTY-NOTICES.md', 'win32-manifest.json') | Sort-Object -CaseSensitive
             foreach ($out in @($out1, $out2)) {
                 $actualFiles = @(Get-ChildItem -LiteralPath $out -Recurse -File | ForEach-Object {
                     $_.FullName.Substring($out.Length + 1).Replace('\', '/')
-                } | Sort-Object)
+                } | Sort-Object -CaseSensitive)
                 Assert-Equal ($actualFiles -join '|') ($expectedFiles -join '|') "unexpected file set in $out"
                 foreach ($relative in $expectedFiles) {
                     Assert-Equal (Get-Sha256 -Path (Join-Path $out $relative)) (Get-Sha256 -Path (Join-Path $out2 $relative)) "non-deterministic file: $relative"
                 }
+                Assert-Equal ([Convert]::ToBase64String([System.IO.File]::ReadAllBytes((Join-Path $out 'LICENSE')))) ([Convert]::ToBase64String([System.IO.File]::ReadAllBytes((Join-Path $repoRoot 'LICENSE')))) 'package LICENSE differs from repository LICENSE'
             }
             $buildZig = Get-Content -LiteralPath (Join-Path $out1 'build.zig') -Raw
             Assert-True ($buildZig -match 'b\.addModule\("toy",') 'build.zig does not expose the module'
             Assert-True ($buildZig -match 'b\.path\("src/root\.zig"\)') 'build.zig does not point at src/root.zig'
             $zon = Get-Content -LiteralPath (Join-Path $out1 'build.zig.zon') -Raw
-            foreach ($fragment in @('.name = .toy', '.version = "0.1.0"', '.fingerprint = 0x6705a76e0de2c94e', ('.minimum_zig_version = "' + $minZig + '"'), '.dependencies = .{}', '"src"')) {
+            foreach ($fragment in @('.name = .toy', '.version = "0.1.0"', '.fingerprint = 0x6705a76e0de2c94e', ('.minimum_zig_version = "' + $minZig + '"'), '.dependencies = .{}', '"LICENSE"', '"THIRD-PARTY-NOTICES.md"', '"win32-manifest.json"', '"src"')) {
                 Assert-True ($zon.Contains($fragment)) "build.zig.zon missing '$fragment'"
             }
             Assert-True ($zon -notmatch '\{\{') 'unresolved placeholder in build.zig.zon'
-            Assert-True ($zon -notmatch '"(README|LICENSE|GENERATION_REPORT)') 'build.zig.zon includes forbidden paths'
+            Assert-True ($zon -notmatch '"(README|GENERATION_REPORT)') 'build.zig.zon includes forbidden paths'
+            $manifestText = Get-Content -LiteralPath (Join-Path $out1 'win32-manifest.json') -Raw
+            $manifest = $manifestText | ConvertFrom-Json
+            Assert-Equal ([string]$manifest.bindingVersion) $bindingVersion 'manifest binding version mismatch'
+            Assert-Equal ([string]$manifest.metadataVersion) $pinnedVersion 'manifest metadata version mismatch'
+            Assert-Equal ([string]$manifest.zigVersion) $minZig 'manifest Zig version mismatch'
+            Assert-Equal ([string]$manifest.nupkgSha256) $pinnedHash 'manifest nupkg hash mismatch'
+            Assert-Equal ([int]$manifest.irSchemaVersion) 2 'manifest IR schema version mismatch'
+            Assert-True ($manifestText -notmatch '(?i)generatedAt|timestamp|date') 'manifest must not contain a timestamp'
 
             # Replacing an existing output must be atomic and leave no stale files.
             [System.IO.File]::WriteAllText((Join-Path $out1 'stale.txt'), 'old output')
@@ -327,7 +394,7 @@ try {
     .fingerprint = 0x4946e97af35e9b14,
     .minimum_zig_version = "0.17.1",
     .dependencies = .{ .toy = .{ .path = "../toy1" } },
-    .paths = .{ "build.zig", "build.zig.zon", "src" },
+    .paths = .{ "LICENSE", "build.zig", "build.zig.zon", "src" },
 }
 '@
             $consumerBuild = @'
@@ -372,6 +439,140 @@ pub fn main() void {
         } finally { Remove-TempRoot $root }
     } catch { Fail-Test $name ("line {0}: {1}" -f $_.InvocationInfo.ScriptLineNumber, $_.Exception.Message) }
 
+    # 4b. API comparison is conservative across architecture-specific ABI signatures.
+    $name = 'Compare-Win32Api (arch-aware ABI classification)'
+    try {
+        $root = New-TempRoot
+        try {
+            $beforePath = Join-Path $root 'before.json'
+            $afterPath = Join-Path $root 'after.json'
+            $existing = New-ApiDeclaration
+            $addition = New-ApiDeclaration -Id 'function:Example:NewFunction' -Kind 'function' -Signature 'callconv=Winapi;projected=.c;fn()->void'
+            New-ApiReport -Path $beforePath -Declarations @($existing)
+            New-ApiReport -Path $afterPath -Declarations @($existing, $addition)
+            $additive = Invoke-Tool 'Compare-Win32Api.ps1' -Arguments @('-Before', $beforePath, '-After', $afterPath)
+            Assert-True ($additive.ExitCode -eq 0) "additive comparison failed: $($additive.Stderr)"
+            $additiveJson = $additive.Output | ConvertFrom-Json
+            Assert-True ($additiveJson.safeAdditive -eq $true) 'pure additions should be classified as additive'
+            Assert-Equal (@($additiveJson.added) -join ',') $addition.id 'added declaration was not reported'
+
+            # A real report's aggregate is a variants summary; ABI tokens live per variant.
+            $aggregate = New-ApiDeclaration -Signature 'variants{arch=7;layout=sequential;pack=default;union=false;fields{x:u32}}'
+            New-ApiReport -Path $beforePath -Declarations @($aggregate)
+            New-ApiReport -Path $afterPath -Declarations @($aggregate, $addition)
+            $aggregateResult = Invoke-Tool 'Compare-Win32Api.ps1' -Arguments @('-Before', $beforePath, '-After', $afterPath)
+            Assert-True ($aggregateResult.ExitCode -eq 0) "aggregate comparison failed: $($aggregateResult.Stderr)"
+            Assert-True (($aggregateResult.Output | ConvertFrom-Json).safeAdditive -eq $true) 'complete variant ABI must validate independently of aggregate summary'
+
+            $cases = @(
+                [pscustomobject]@{ Label = 'x86 signature'; After = (New-ApiDeclaration -Variants @(
+                    [pscustomobject]@{ arch = '1'; signature = 'layout=explicit;pack=4;union=false;fields{x:u32@0}' }
+                    [pscustomobject]@{ arch = '2'; signature = $existing.signature }
+                    [pscustomobject]@{ arch = '4'; signature = $existing.signature }
+                )) }
+                [pscustomobject]@{ Label = 'calling convention'; After = (New-ApiDeclaration -Id 'function:Example:Call' -Kind 'function' -Signature 'callconv=StdCall;projected=.winapi;fn()->void') }
+                [pscustomobject]@{ Label = 'layout'; After = (New-ApiDeclaration -Signature 'layout=explicit;pack=4;union=true;fields{x:u32@0}') }
+                [pscustomobject]@{ Label = 'architecture mask'; After = (New-ApiDeclaration -Arch '3' -Variants @(
+                    [pscustomobject]@{ arch = '1'; signature = $existing.signature }
+                    [pscustomobject]@{ arch = '2'; signature = $existing.signature }
+                )) }
+            )
+            foreach ($case in $cases) {
+                if ($case.Label -eq 'calling convention') {
+                    $old = New-ApiDeclaration -Id 'function:Example:Call' -Kind 'function' -Signature 'callconv=Winapi;projected=.c;fn()->void'
+                    New-ApiReport -Path $beforePath -Declarations @($old)
+                } else { New-ApiReport -Path $beforePath -Declarations @($existing) }
+                New-ApiReport -Path $afterPath -Declarations @($case.After)
+                $changed = Invoke-Tool 'Compare-Win32Api.ps1' -Arguments @('-Before', $beforePath, '-After', $afterPath)
+                Assert-True ($changed.ExitCode -eq 0) "$($case.Label): comparison failed: $($changed.Stderr)"
+                $json = $changed.Output | ConvertFrom-Json
+                Assert-True ($json.safeAdditive -eq $false) "$($case.Label): ABI change was incorrectly safe"
+                Assert-True (@($json.changed).Count -eq 1) "$($case.Label): changed declaration was not reported"
+            }
+
+            New-ApiReport -Path $beforePath -Declarations @($existing)
+            $unknown = New-ApiDeclaration -Id 'future:Example:Value' -Kind 'future-abi-kind'
+            New-ApiReport -Path $afterPath -Declarations @($existing, $unknown)
+            $unknownResult = Invoke-Tool 'Compare-Win32Api.ps1' -Arguments @('-Before', $beforePath, '-After', $afterPath)
+            Assert-True ($unknownResult.ExitCode -eq 0) "unknown-kind comparison failed: $($unknownResult.Stderr)"
+            Assert-True (($unknownResult.Output | ConvertFrom-Json).safeAdditive -eq $false) 'unknown declaration kind must require review'
+
+            $missingVariants = New-ApiDeclaration -Id 'record:Example:MissingVariants'
+            $missingVariants.PSObject.Properties.Remove('variants')
+            New-ApiReport -Path $afterPath -Declarations @($existing, $missingVariants)
+            $missingResult = Invoke-Tool 'Compare-Win32Api.ps1' -Arguments @('-Before', $beforePath, '-After', $afterPath)
+            Assert-True ($missingResult.ExitCode -eq 0) "missing-ABI comparison failed: $($missingResult.Stderr)"
+            Assert-True (($missingResult.Output | ConvertFrom-Json).safeAdditive -eq $false) 'missing architecture ABI details must require review'
+
+            New-ApiReport -Path $afterPath -Declarations @($existing, $addition) -SchemaVersion 99
+            $schemaResult = Invoke-Tool 'Compare-Win32Api.ps1' -Arguments @('-Before', $beforePath, '-After', $afterPath)
+            Assert-True ($schemaResult.ExitCode -eq 0) "unknown-schema comparison failed: $($schemaResult.Stderr)"
+            Assert-True (($schemaResult.Output | ConvertFrom-Json).safeAdditive -eq $false) 'unknown report schema must require review'
+            Pass-Test $name
+        } finally { Remove-TempRoot $root }
+    } catch { Fail-Test $name ("line {0}: {1}" -f $_.InvocationInfo.ScriptLineNumber, $_.Exception.Message) }
+
+    # 4c. Metadata selection follows full SemVer precedence, including prereleases.
+    $name = 'Test-Win32MetadataUpdate (SemVer prerelease ordering)'
+    try {
+        function New-Release([string]$Tag) {
+            $version = $Tag -replace '^v', ''
+            $assetName = "Microsoft.Windows.SDK.Win32Metadata.$version.nupkg"
+            return [pscustomobject]@{
+                tag_name = $Tag
+                draft = $false
+                html_url = "https://github.com/microsoft/win32metadata/releases/tag/$Tag"
+                assets = @([pscustomobject]@{
+                    name = $assetName
+                    browser_download_url = "https://github.com/microsoft/win32metadata/releases/download/$Tag/$assetName"
+                    digest = 'sha256:' + ('a' * 64)
+                })
+            }
+        }
+        $releases = @(
+            (New-Release 'v72.0.0-alpha'),
+            (New-Release 'v72.0.0-alpha.1'),
+            (New-Release 'v72.0.0-alpha.beta'),
+            (New-Release 'v72.0.0-beta'),
+            (New-Release 'v72.0.0-beta.2'),
+            (New-Release 'v72.0.0-beta.11'),
+            (New-Release 'v72.0.0-rc.1'),
+            (New-Release 'v72.0.0')
+        )
+        $stable = Invoke-MockedUpdateCheck -CurrentVersion '72.0.0-rc.1' -Releases $releases
+        Assert-True ($stable.ExitCode -eq 0) "stable selection failed: $($stable.Output)"
+        $stableJson = $stable.Output | ConvertFrom-Json
+        Assert-Equal ([string]$stableJson.latest) '72.0.0' 'stable release must outrank every prerelease'
+        Assert-True ($stableJson.updateAvailable -eq $true) 'stable release must update an rc pin'
+
+        $prereleases = @($releases | Where-Object { $_.tag_name -ne 'v72.0.0' })
+        $orderedCases = @(
+            @{ Current = '72.0.0-alpha'; Expected = '72.0.0-rc.1'; Update = $true }
+            @{ Current = '72.0.0-alpha.1'; Expected = '72.0.0-rc.1'; Update = $true }
+            @{ Current = '72.0.0-beta.2'; Expected = '72.0.0-rc.1'; Update = $true }
+            @{ Current = '72.0.0-beta.11'; Expected = '72.0.0-rc.1'; Update = $true }
+            @{ Current = '72.0.0-rc.1'; Expected = '72.0.0-rc.1'; Update = $false }
+        )
+        foreach ($case in $orderedCases) {
+            $result = Invoke-MockedUpdateCheck -CurrentVersion $case.Current -Releases $prereleases
+            Assert-True ($result.ExitCode -eq 0) "prerelease selection failed for $($case.Current): $($result.Output)"
+            $json = $result.Output | ConvertFrom-Json
+            Assert-Equal ([string]$json.latest) $case.Expected "wrong SemVer maximum for $($case.Current)"
+            Assert-True ($json.updateAvailable -eq $case.Update) "wrong update decision for $($case.Current)"
+        }
+        $numeric = Invoke-MockedUpdateCheck -CurrentVersion '72.0.0-alpha.2' -Releases @((New-Release 'v72.0.0-alpha.2'), (New-Release 'v72.0.0-alpha.10'))
+        Assert-True ($numeric.ExitCode -eq 0) "numeric identifier selection failed: $($numeric.Output)"
+        Assert-Equal ([string](($numeric.Output | ConvertFrom-Json).latest)) '72.0.0-alpha.10' 'numeric prerelease identifiers must compare numerically'
+        foreach ($invalidVersion in @('72.0.0-alpha.01', '72.0.0-alpha..1', '72.0.0-alpha.', '72.0.0-01', '072.0.0')) {
+            $invalidResult = Invoke-MockedUpdateCheck -CurrentVersion $invalidVersion -Releases @((New-Release 'v72.0.0'))
+            Assert-True ($invalidResult.ExitCode -ne 0) "invalid SemVer '$invalidVersion' must be rejected"
+        }
+        $invalidTag = Invoke-MockedUpdateCheck -CurrentVersion '71.0.0' -Releases @((New-Release 'v72.0.0-alpha.01'), (New-Release 'v72.0.0-beta'))
+        Assert-True ($invalidTag.ExitCode -eq 0) "invalid upstream tag should be ignored: $($invalidTag.Output)"
+        Assert-Equal ([string](($invalidTag.Output | ConvertFrom-Json).latest)) '72.0.0-beta' 'invalid upstream prerelease was selected'
+        Pass-Test $name
+    } catch { Fail-Test $name ("line {0}: {1}" -f $_.InvocationInfo.ScriptLineNumber, $_.Exception.Message) }
+
     # 5. Update checker: live GitHub query and JSON contract.
     $name = 'Test-Win32MetadataUpdate'
     try {
@@ -393,8 +594,21 @@ pub fn main() void {
             Assert-True (([string]$json.assetSha256) -match '^[0-9a-f]{64}$') "invalid assetSha256: $($json.assetSha256)"
         }
 
-        $expectedUpdate = (Get-NumericVersionCore -Value ([string]$json.latest)) -gt (Get-NumericVersionCore -Value $pinnedVersion)
-        Assert-True ($json.updateAvailable -eq $expectedUpdate) 'updateAvailable does not match numeric comparison'
+        # The live endpoint can move between calls. Its decision is checked against
+        # the returned release using a frozen fixture, not a second network query.
+        $liveRelease = [pscustomobject]@{
+            tag_name = [string]$json.latest
+            draft = $false
+            html_url = [string]$json.releaseUrl
+            assets = @([pscustomobject]@{
+                name = [string]$json.assetName
+                browser_download_url = [string]$json.assetUrl
+                digest = if ($null -ne $json.assetSha256) { "sha256:$($json.assetSha256)" } else { $null }
+            })
+        }
+        $frozenDecision = Invoke-MockedUpdateCheck -CurrentVersion $pinnedVersion -Releases @($liveRelease)
+        Assert-True ($frozenDecision.ExitCode -eq 0) "frozen live-release comparison failed: $($frozenDecision.Output)"
+        Assert-True ($json.updateAvailable -eq (($frozenDecision.Output | ConvertFrom-Json).updateAvailable)) 'updateAvailable does not match full SemVer comparison'
 
         # Extra live comparisons consume API quota; run them only when authenticated.
         if (-not [string]::IsNullOrWhiteSpace($env:GITHUB_TOKEN)) {
@@ -407,7 +621,7 @@ pub fn main() void {
         }
         $invalid = Invoke-Tool 'Test-Win32MetadataUpdate.ps1' -Arguments @('-CurrentVersion', 'not-a-version')
         Assert-True ($invalid.ExitCode -ne 0) 'invalid CurrentVersion must fail'
-        Pass-Test "$name (live JSON contract and numeric comparison)"
+        Pass-Test "$name (live JSON contract and full SemVer comparison)"
     } catch {
         if ($_.Exception.Message -match 'rate limit') {
             $script:Skipped++

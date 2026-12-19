@@ -19,6 +19,7 @@ if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) {
 $lock = Get-Content -LiteralPath $Path -Raw | ConvertFrom-Json
 
 $required = @(
+    'binding_version',
     'zig_version',
     'win32metadata_version',
     'win32metadata_nupkg_sha256'
@@ -32,8 +33,12 @@ foreach ($name in $required) {
 if ([string]$lock.win32metadata_nupkg_sha256 -notmatch '^[0-9A-Fa-f]{64}$') {
     throw "invalid win32metadata_nupkg_sha256 in $Path"
 }
+if ([string]$lock.binding_version -notmatch '^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$') {
+    throw "invalid binding_version in $Path"
+}
 
 [pscustomobject]@{
+    BindingVersion              = [string]$lock.binding_version
     ZigVersion                  = [string]$lock.zig_version
     Win32metadataVersion        = [string]$lock.win32metadata_version
     Win32metadataNupkgSha256    = ([string]$lock.win32metadata_nupkg_sha256).ToLowerInvariant()

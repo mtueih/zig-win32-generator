@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: ISC
+
 const std = @import("std");
 const builtin = @import("builtin");
 
@@ -6,6 +7,7 @@ pub fn build(b: *std.Build) void {
     // One exact Zig version keeps generated output byte-for-byte reproducible.
     // Bump lock.json (and fix any std API changes) when moving to a newer Zig.
     const Lock = struct {
+        binding_version: []const u8,
         zig_version: []const u8,
         win32metadata_version: []const u8,
         win32metadata_nupkg_sha256: []const u8,
@@ -20,6 +22,7 @@ pub fn build(b: *std.Build) void {
         @panic("invalid lock.json");
     };
     defer parsed.deinit();
+    std.debug.assert(parsed.value.binding_version.len > 0);
     const required = parsed.value.zig_version;
     const v = std.SemanticVersion.parse(required) catch {
         std.debug.print("invalid zig_version in lock.json\n", .{});
@@ -69,5 +72,4 @@ pub fn build(b: *std.Build) void {
     const verify_cmd = b.addSystemCommand(&.{ "pwsh", "-NoProfile", "-File", "tools/Invoke-Tests.ps1", "-Determinism" });
     const verify_step = b.step("verify", "Full self-contained verification including determinism");
     verify_step.dependOn(&verify_cmd.step);
-
 }

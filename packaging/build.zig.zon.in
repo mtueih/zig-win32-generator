@@ -5,8 +5,11 @@
     .minimum_zig_version = "{{MINIMUM_ZIG_VERSION}}",
     .dependencies = .{},
     .paths = .{
+        "LICENSE",
+        "THIRD-PARTY-NOTICES.md",
         "build.zig",
         "build.zig.zon",
+        "win32-manifest.json",
         "src",
     },
 }
