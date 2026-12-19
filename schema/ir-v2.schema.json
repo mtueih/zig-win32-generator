@@ -1,0 +1,1208 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://zig-win32-generator/ir-v2.schema.json",
+  "title": "WinMD IR v2 (winmd-ir)",
+  "description": "Contract for the IR directory produced by WinmdExporter and consumed by the Zig generator. This root schema describes manifest.json. Each line of records.jsonl is validated against #/$defs/record. Field names, kind strings, table ids and enum values are taken verbatim from exporter/WinmdExporter (Exporter.cs WriteManifest, AssemblyExporter.cs, Values.cs, JsonUtil.cs) and from the strict loader in src/ir.zig.",
+  "type": "object",
+  "properties": {
+    "format": { "const": "winmd-ir" },
+    "schemaVersion": { "const": 2 },
+    "formatVersion": { "const": 2 },
+    "recordsFile": { "const": "records.jsonl" },
+    "assemblies": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/manifestAssembly" }
+    },
+    "totals": { "$ref": "#/$defs/manifestTotals" }
+  },
+  "required": ["format", "schemaVersion", "formatVersion", "recordsFile", "assemblies", "totals"],
+  "additionalProperties": false,
+  "$defs": {
+    "tableName": {
+      "enum": [
+        "Module", "TypeRef", "TypeDef", "FieldPtr", "Field", "MethodPtr", "MethodDef", "ParamPtr", "Param",
+        "InterfaceImpl", "MemberRef", "\u0043onstant", "CustomAttribute", "FieldMarshal", "DeclSecurity", "ClassLayout",
+        "FieldLayout", "StandAloneSig", "EventMap", "EventPtr", "Event", "PropertyMap", "PropertyPtr", "Property",
+        "MethodSemantics", "MethodImpl", "ModuleRef", "TypeSpec", "ImplMap", "FieldRva", "EncLog", "EncMap",
+        "Assembly", "AssemblyProcessor", "AssemblyOS", "AssemblyRef", "AssemblyRefProcessor", "AssemblyRefOS",
+        "File", "ExportedType", "ManifestResource", "NestedClass", "GenericParam", "MethodSpec", "GenericParamConstraint"
+      ]
+    },
+    "ridSource": { "enum": ["exact", "normalized", "none"] },
+    "hex64": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "hexBlob": { "type": "string", "pattern": "^([0-9a-f]{2})*$" },
+
+    "manifestAssembly": {
+      "type": "object",
+      "properties": {
+        "index": { "type": "integer", "minimum": 0 },
+        "identityKey": { "type": "string", "pattern": ".+" },
+        "name": { "type": "string" },
+        "version": { "type": "string" },
+        "culture": { "type": "string" },
+        "publicKeyToken": { "type": "string" },
+        "publicKeyHex": { "type": "string" },
+        "flags": { "type": "integer", "minimum": 0 },
+        "hashAlgorithm": { "type": "integer", "minimum": 0 },
+        "path": { "type": "string", "pattern": ".+" },
+        "fileSize": { "type": "integer", "minimum": 0 },
+        "sha256": { "$ref": "#/$defs/hex64" },
+        "module": { "$ref": "#/$defs/manifestModule" },
+        "recordCount": { "type": "integer", "minimum": 0 },
+        "tables": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/manifestTable" }
+        }
+      },
+      "required": [
+        "index", "identityKey", "name", "version", "culture", "publicKeyToken", "publicKeyHex",
+        "flags", "hashAlgorithm", "path", "fileSize", "sha256", "module", "recordCount", "tables"
+      ],
+      "additionalProperties": false
+    },
+    "manifestModule": {
+      "type": "object",
+      "properties": {
+        "name": { "type": "string" },
+        "generation": { "type": "integer", "minimum": 0, "maximum": 65535 },
+        "mvid": { "type": "string" },
+        "generationId": { "type": "string" },
+        "baseGenerationId": { "type": "string" }
+      },
+      "required": ["name", "generation", "mvid", "generationId", "baseGenerationId"],
+      "additionalProperties": false
+    },
+    "manifestTable": {
+      "type": "object",
+      "properties": {
+        "name": { "$ref": "#/$defs/tableName" },
+        "table": { "type": "integer", "minimum": 0, "maximum": 44 },
+        "rows": { "type": "integer", "minimum": 0 },
+        "emitted": { "type": "integer", "minimum": 0 },
+        "ridSource": { "$ref": "#/$defs/ridSource" }
+      },
+      "required": ["name", "table", "rows", "emitted", "ridSource"],
+      "additionalProperties": false
+    },
+    "manifestTotals": {
+      "type": "object",
+      "properties": {
+        "records": { "type": "integer", "minimum": 0 },
+        "byTable": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "name": { "$ref": "#/$defs/tableName" },
+              "table": { "type": "integer", "minimum": 0, "maximum": 44 },
+              "records": { "type": "integer", "minimum": 0 }
+            },
+            "required": ["name", "table", "records"],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": ["records", "byTable"],
+      "additionalProperties": false
+    },
+
+    "handle": {
+      "type": "object",
+      "properties": {
+        "table": { "type": "integer", "minimum": 0, "maximum": 44 },
+        "rid": { "type": "integer", "minimum": 1 }
+      },
+      "required": ["table", "rid"],
+      "additionalProperties": false
+    },
+    "handleOrNull": {
+      "oneOf": [
+        { "type": "null" },
+        { "$ref": "#/$defs/handle" }
+      ]
+    },
+    "handleTypeDef": {
+      "type": "object",
+      "properties": {
+        "table": { "const": 2 },
+        "rid": { "type": "integer", "minimum": 1 }
+      },
+      "required": ["table", "rid"],
+      "additionalProperties": false
+    },
+    "handleTypeRef": {
+      "type": "object",
+      "properties": {
+        "table": { "const": 1 },
+        "rid": { "type": "integer", "minimum": 1 }
+      },
+      "required": ["table", "rid"],
+      "additionalProperties": false
+    },
+    "handleTypeSpec": {
+      "type": "object",
+      "properties": {
+        "table": { "const": 27 },
+        "rid": { "type": "integer", "minimum": 1 }
+      },
+      "required": ["table", "rid"],
+      "additionalProperties": false
+    },
+
+    "primitiveCodes": {
+      "enum": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 22, 24, 25, 28]
+    },
+    "primitiveNames": {
+      "enum": [
+        "Void", "Boolean", "Char", "SByte", "Byte", "Int16", "UInt16", "Int32", "UInt32",
+        "Int64", "UInt64", "Single", "Double", "String", "TypedReference", "IntPtr", "UIntPtr", "Object"
+      ]
+    },
+    "callingConventionName": {
+      "enum": ["Default", "C", "StdCall", "ThisCall", "FastCall", "VarArgs", "Property", "Unmanaged", "Unknown"]
+    },
+    "constantTypeCodes": {
+      "enum": [0, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 18]
+    },
+    "constantTypeNames": {
+      "enum": [
+        "Invalid", "Boolean", "Char", "SByte", "Byte", "Int16", "UInt16", "Int32", "UInt32",
+        "Int64", "UInt64", "Single", "Double", "String", "NullReference", "Unknown"
+      ]
+    },
+    "intTypeCodes": { "enum": [4, 5, 6, 7, 8, 9, 10, 11] },
+    "intWidths": { "enum": [8, 16, 32, 64] },
+    "floatTypeCodes": { "enum": [12, 13] },
+    "floatWidths": { "enum": [32, 64] },
+
+    "typePrimitive": {
+      "type": "object",
+      "properties": {
+        "kind": { "const": "primitive" },
+        "code": { "$ref": "#/$defs/primitiveCodes" },
+        "name": { "$ref": "#/$defs/primitiveNames" }
+      },
+      "required": ["kind", "code", "name"],
+      "additionalProperties": false
+    },
+    "typeTypedef": {
+      "type": "object",
+      "properties": {
+        "kind": { "const": "typedef" },
+        "handle": { "$ref": "#/$defs/handleTypeDef" },
+        "rawTypeKind": { "enum": [0, 17, 18] }
+      },
+      "required": ["kind", "handle", "rawTypeKind"],
+      "additionalProperties": false
+    },
+    "typeTyperef": {
+      "type": "object",
+      "properties": {
+        "kind": { "const": "typeref" },
+        "handle": { "$ref": "#/$defs/handleTypeRef" },
+        "rawTypeKind": { "enum": [0, 17, 18] }
+      },
+      "required": ["kind", "handle", "rawTypeKind"],
+      "additionalProperties": false
+    },
+    "typeTypespec": {
+      "type": "object",
+      "properties": {
+        "kind": { "const": "typespec" },
+        "handle": { "$ref": "#/$defs/handleTypeSpec" },
+        "rawTypeKind": { "enum": [0, 17, 18] }
+      },
+      "required": ["kind", "handle", "rawTypeKind"],
+      "additionalProperties": false
+    },
+    "typeModified": {
+      "type": "object",
+      "properties": {
+        "kind": { "const": "modified" },
+        "required": { "type": "boolean" },
+        "modifier": {
+          "oneOf": [
+            { "$ref": "#/$defs/typeTypedef" },
+            { "$ref": "#/$defs/typeTyperef" }
+          ]
+        },
+        "unmodified": { "$ref": "#/$defs/typeNode" }
+      },
+      "required": ["kind", "required", "modifier", "unmodified"],
+      "additionalProperties": false
+    },
+    "typePointer": {
+      "type": "object",
+      "properties": {
+        "kind": { "const": "pointer" },
+        "element": { "$ref": "#/$defs/typeNode" }
+      },
+      "required": ["kind", "element"],
+      "additionalProperties": false
+    },
+    "typeByRef": {
+      "type": "object",
+      "properties": {
+        "kind": { "const": "byref" },
+        "element": { "$ref": "#/$defs/typeNode" }
+      },
+      "required": ["kind", "element"],
+      "additionalProperties": false
+    },
+    "typeSzArray": {
+      "type": "object",
+      "properties": {
+        "kind": { "const": "szarray" },
+        "element": { "$ref": "#/$defs/typeNode" }
+      },
+      "required": ["kind", "element"],
+      "additionalProperties": false
+    },
+    "typePinned": {
+      "type": "object",
+      "properties": {
+        "kind": { "const": "pinned" },
+        "element": { "$ref": "#/$defs/typeNode" }
+      },
+      "required": ["kind", "element"],
+      "additionalProperties": false
+    },
+    "typeArray": {
+      "type": "object",
+      "properties": {
+        "kind": { "const": "array" },
+        "element": { "$ref": "#/$defs/typeNode" },
+        "rank": { "type": "integer", "minimum": 1, "maximum": 32 },
+        "sizes": {
+          "type": "array",
+          "items": { "type": "integer", "minimum": 0, "maximum": 4294967295 }
+        },
+        "lowerBounds": {
+          "type": "array",
+          "items": { "type": "integer" }
+        }
+      },
+      "required": ["kind", "element", "rank", "sizes", "lowerBounds"],
+      "additionalProperties": false
+    },
+    "typeGenericInst": {
+      "type": "object",
+      "properties": {
+        "kind": { "const": "genericInst" },
+        "generic": { "$ref": "#/$defs/typeNode" },
+        "arguments": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/typeNode" }
+        }
+      },
+      "required": ["kind", "generic", "arguments"],
+      "additionalProperties": false
+    },
+    "typeGenericTypeParam": {
+      "type": "object",
+      "properties": {
+        "kind": { "const": "genericTypeParam" },
+        "index": { "type": "integer", "minimum": 0 }
+      },
+      "required": ["kind", "index"],
+      "additionalProperties": false
+    },
+    "typeGenericMethodParam": {
+      "type": "object",
+      "properties": {
+        "kind": { "const": "genericMethodParam" },
+        "index": { "type": "integer", "minimum": 0 }
+      },
+      "required": ["kind", "index"],
+      "additionalProperties": false
+    },
+    "typeFunctionPointer": {
+      "type": "object",
+      "properties": {
+        "kind": { "const": "functionPointer" },
+        "signature": { "$ref": "#/$defs/methodSig" }
+      },
+      "required": ["kind", "signature"],
+      "additionalProperties": false
+    },
+    "typeSerializedType": {
+      "type": "object",
+      "properties": {
+        "kind": { "const": "serializedType" },
+        "name": { "type": "string" }
+      },
+      "required": ["kind", "name"],
+      "additionalProperties": false
+    },
+    "typeSystemType": {
+      "type": "object",
+      "properties": {
+        "kind": { "const": "systemType" }
+      },
+      "required": ["kind"],
+      "additionalProperties": false
+    },
+    "typeNode": {
+      "oneOf": [
+        { "$ref": "#/$defs/typePrimitive" },
+        { "$ref": "#/$defs/typeTypedef" },
+        { "$ref": "#/$defs/typeTyperef" },
+        { "$ref": "#/$defs/typeTypespec" },
+        { "$ref": "#/$defs/typeModified" },
+        { "$ref": "#/$defs/typePointer" },
+        { "$ref": "#/$defs/typeByRef" },
+        { "$ref": "#/$defs/typeSzArray" },
+        { "$ref": "#/$defs/typePinned" },
+        { "$ref": "#/$defs/typeArray" },
+        { "$ref": "#/$defs/typeGenericInst" },
+        { "$ref": "#/$defs/typeGenericTypeParam" },
+        { "$ref": "#/$defs/typeGenericMethodParam" },
+        { "$ref": "#/$defs/typeFunctionPointer" },
+        { "$ref": "#/$defs/typeSerializedType" },
+        { "$ref": "#/$defs/typeSystemType" }
+      ]
+    },
+
+    "methodSig": {
+      "type": "object",
+      "properties": {
+        "header": { "type": "integer", "minimum": 0, "maximum": 255 },
+        "callingConvention": { "type": "integer", "minimum": 0, "maximum": 15 },
+        "callingConventionName": { "$ref": "#/$defs/callingConventionName" },
+        "attributes": { "type": "integer", "minimum": 0 },
+        "generic": { "type": "boolean" },
+        "instance": { "type": "boolean" },
+        "explicitThis": { "type": "boolean" },
+        "genericParameterCount": { "type": "integer", "minimum": 0 },
+        "requiredParameterCount": { "type": "integer", "minimum": 0 },
+        "returnType": { "$ref": "#/$defs/typeNode" },
+        "parameterTypes": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/typeNode" }
+        }
+      },
+      "required": [
+        "header", "callingConvention", "callingConventionName", "attributes", "generic", "instance",
+        "explicitThis", "genericParameterCount", "requiredParameterCount", "returnType", "parameterTypes"
+      ],
+      "additionalProperties": false
+    },
+
+    "primitiveDescriptor": {
+      "type": "object",
+      "properties": {
+        "code": { "$ref": "#/$defs/primitiveCodes" },
+        "name": { "type": "string" }
+      },
+      "required": ["code", "name"],
+      "additionalProperties": false
+    },
+    "caBoolean": {
+      "type": "object",
+      "properties": {
+        "kind": { "const": "boolean" },
+        "value": { "type": "boolean" }
+      },
+      "required": ["kind", "value"],
+      "additionalProperties": false
+    },
+    "caChar": {
+      "type": "object",
+      "properties": {
+        "kind": { "const": "char" },
+        "code": { "type": "integer", "minimum": 0, "maximum": 65535 },
+        "value": { "type": "string" }
+      },
+      "required": ["kind", "code", "value"],
+      "additionalProperties": false
+    },
+    "caIntWithValue": {
+      "type": "object",
+      "properties": {
+        "kind": { "const": "int" },
+        "typeCode": { "$ref": "#/$defs/intTypeCodes" },
+        "signed": { "type": "boolean" },
+        "width": { "enum": [8, 16, 32] },
+        "bits": { "type": "string", "pattern": "^[0-9a-f]+$" },
+        "value": { "type": "integer" }
+      },
+      "required": ["kind", "typeCode", "signed", "width", "bits", "value"],
+      "additionalProperties": false
+    },
+    "caInt64": {
+      "type": "object",
+      "properties": {
+        "kind": { "const": "int" },
+        "typeCode": { "$ref": "#/$defs/intTypeCodes" },
+        "signed": { "type": "boolean" },
+        "width": { "const": 64 },
+        "bits": { "type": "string", "pattern": "^[0-9a-f]+$" }
+      },
+      "required": ["kind", "typeCode", "signed", "width", "bits"],
+      "additionalProperties": false
+    },
+    "caInt": {
+      "oneOf": [
+        { "$ref": "#/$defs/caIntWithValue" },
+        { "$ref": "#/$defs/caInt64" }
+      ]
+    },
+    "caFloat": {
+      "type": "object",
+      "properties": {
+        "kind": { "const": "float" },
+        "typeCode": { "$ref": "#/$defs/floatTypeCodes" },
+        "width": { "$ref": "#/$defs/floatWidths" },
+        "bits": { "type": "string", "pattern": "^[0-9a-f]+$" }
+      },
+      "required": ["kind", "typeCode", "width", "bits"],
+      "additionalProperties": false
+    },
+    "caString": {
+      "type": "object",
+      "properties": {
+        "kind": { "const": "string" },
+        "value": { "type": "string" }
+      },
+      "required": ["kind", "value"],
+      "additionalProperties": false
+    },
+    "caNull": {
+      "type": "object",
+      "properties": {
+        "kind": { "const": "null" }
+      },
+      "required": ["kind"],
+      "additionalProperties": false
+    },
+    "caType": {
+      "type": "object",
+      "properties": {
+        "kind": { "const": "type" },
+        "serializedName": { "type": "string" }
+      },
+      "required": ["kind", "serializedName"],
+      "additionalProperties": false
+    },
+    "caEnum": {
+      "type": "object",
+      "properties": {
+        "kind": { "const": "enum" },
+        "type": { "$ref": "#/$defs/typeNode" },
+        "underlyingType": { "$ref": "#/$defs/primitiveDescriptor" },
+        "value": {
+          "oneOf": [
+            { "$ref": "#/$defs/caBoolean" },
+            { "$ref": "#/$defs/caChar" },
+            { "$ref": "#/$defs/caInt" },
+            { "$ref": "#/$defs/caFloat" }
+          ]
+        }
+      },
+      "required": ["kind", "type", "underlyingType", "value"],
+      "additionalProperties": false
+    },
+    "caArray": {
+      "type": "object",
+      "properties": {
+        "kind": { "const": "array" },
+        "elementType": { "$ref": "#/$defs/typeNode" },
+        "items": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/caValue" }
+        }
+      },
+      "required": ["kind", "elementType", "items"],
+      "additionalProperties": false
+    },
+    "caBoxed": {
+      "type": "object",
+      "properties": {
+        "kind": { "const": "boxed" },
+        "type": { "$ref": "#/$defs/typeNode" },
+        "value": { "$ref": "#/$defs/caValue" }
+      },
+      "required": ["kind", "type", "value"],
+      "additionalProperties": false
+    },
+    "caValue": {
+      "oneOf": [
+        { "$ref": "#/$defs/caBoolean" },
+        { "$ref": "#/$defs/caChar" },
+        { "$ref": "#/$defs/caInt" },
+        { "$ref": "#/$defs/caFloat" },
+        { "$ref": "#/$defs/caString" },
+        { "$ref": "#/$defs/caNull" },
+        { "$ref": "#/$defs/caType" },
+        { "$ref": "#/$defs/caEnum" },
+        { "$ref": "#/$defs/caArray" },
+        { "$ref": "#/$defs/caBoxed" }
+      ]
+    },
+    "constantValue": {
+      "oneOf": [
+        { "$ref": "#/$defs/caBoolean" },
+        { "$ref": "#/$defs/caChar" },
+        { "$ref": "#/$defs/caInt" },
+        { "$ref": "#/$defs/caFloat" },
+        { "$ref": "#/$defs/caString" },
+        { "$ref": "#/$defs/caNull" }
+      ]
+    },
+    "rowRange": {
+      "type": "object",
+      "properties": {
+        "start": { "type": "integer", "minimum": 1 },
+        "count": { "type": "integer", "minimum": 0 }
+      },
+      "required": ["start", "count"],
+      "additionalProperties": false
+    },
+    "handleArray": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/handle" }
+    },
+
+    "recordModule": {
+      "type": "object",
+      "properties": {
+        "kind": { "const": "Module" },
+        "table": { "const": 0 },
+        "assembly": { "type": "integer", "minimum": 0 },
+        "rid": { "type": "integer", "minimum": 1 },
+        "name": { "type": "string" },
+        "generation": { "type": "integer", "minimum": 0 },
+        "mvid": { "type": "string" },
+        "generationId": { "type": "string" },
+        "baseGenerationId": { "type": "string" }
+      },
+      "required": ["kind", "table", "assembly", "rid", "name", "generation", "mvid", "generationId", "baseGenerationId"],
+      "additionalProperties": false
+    },
+    "recordTypeRef": {
+      "type": "object",
+      "properties": {
+        "kind": { "const": "TypeRef" },
+        "table": { "const": 1 },
+        "assembly": { "type": "integer", "minimum": 0 },
+        "rid": { "type": "integer", "minimum": 1 },
+        "resolutionScope": { "$ref": "#/$defs/handleOrNull" },
+        "name": { "type": "string" },
+        "namespace": { "type": "string" }
+      },
+      "required": ["kind", "table", "assembly", "rid", "resolutionScope", "name", "namespace"],
+      "additionalProperties": false
+    },
+    "recordTypeDef": {
+      "type": "object",
+      "properties": {
+        "kind": { "const": "TypeDef" },
+        "table": { "const": 2 },
+        "assembly": { "type": "integer", "minimum": 0 },
+        "rid": { "type": "integer", "minimum": 1 },
+        "name": { "type": "string" },
+        "namespace": { "type": "string" },
+        "attributes": { "type": "integer", "minimum": 0 },
+        "baseType": { "$ref": "#/$defs/handleOrNull" },
+        "fieldRange": { "$ref": "#/$defs/rowRange" },
+        "methodRange": { "$ref": "#/$defs/rowRange" }
+      },
+      "required": ["kind", "table", "assembly", "rid", "name", "namespace", "attributes", "baseType", "fieldRange", "methodRange"],
+      "additionalProperties": false
+    },
+    "recordField": {
+      "type": "object",
+      "properties": {
+        "kind": { "const": "Field" },
+        "table": { "const": 4 },
+        "assembly": { "type": "integer", "minimum": 0 },
+        "rid": { "type": "integer", "minimum": 1 },
+        "name": { "type": "string" },
+        "attributes": { "type": "integer", "minimum": 0 },
+        "signature": { "$ref": "#/$defs/typeNode" },
+        "signatureBlobOffset": { "type": "integer", "minimum": 0 },
+        "signatureBlobLength": { "type": "integer", "minimum": 0 }
+      },
+      "required": ["kind", "table", "assembly", "rid", "name", "attributes", "signature", "signatureBlobOffset", "signatureBlobLength"],
+      "additionalProperties": false
+    },
+    "recordMethodDef": {
+      "type": "object",
+      "properties": {
+        "kind": { "const": "MethodDef" },
+        "table": { "const": 6 },
+        "assembly": { "type": "integer", "minimum": 0 },
+        "rid": { "type": "integer", "minimum": 1 },
+        "name": { "type": "string" },
+        "attributes": { "type": "integer", "minimum": 0 },
+        "implAttributes": { "type": "integer", "minimum": 0 },
+        "signature": { "$ref": "#/$defs/methodSig" },
+        "signatureBlobOffset": { "type": "integer", "minimum": 0 },
+        "signatureBlobLength": { "type": "integer", "minimum": 0 },
+        "paramRange": { "$ref": "#/$defs/rowRange" }
+      },
+      "required": ["kind", "table", "assembly", "rid", "name", "attributes", "implAttributes", "signature", "signatureBlobOffset", "signatureBlobLength", "paramRange"],
+      "additionalProperties": false
+    },
+    "recordParam": {
+      "type": "object",
+      "properties": {
+        "kind": { "const": "Param" },
+        "table": { "const": 8 },
+        "assembly": { "type": "integer", "minimum": 0 },
+        "rid": { "type": "integer", "minimum": 1 },
+        "sequence": { "type": "integer", "minimum": 0 },
+        "attributes": { "type": "integer", "minimum": 0 },
+        "name": { "type": "string" }
+      },
+      "required": ["kind", "table", "assembly", "rid", "sequence", "attributes", "name"],
+      "additionalProperties": false
+    },
+    "recordInterfaceImpl": {
+      "type": "object",
+      "properties": {
+        "kind": { "const": "InterfaceImpl" },
+        "table": { "const": 9 },
+        "assembly": { "type": "integer", "minimum": 0 },
+        "rid": { "type": "integer", "minimum": 1 },
+        "parentType": { "$ref": "#/$defs/handle" },
+        "interface": { "$ref": "#/$defs/handle" }
+      },
+      "required": ["kind", "table", "assembly", "rid", "parentType", "interface"],
+      "additionalProperties": false
+    },
+    "recordMemberRef": {
+      "type": "object",
+      "properties": {
+        "kind": { "const": "MemberRef" },
+        "table": { "const": 10 },
+        "assembly": { "type": "integer", "minimum": 0 },
+        "rid": { "type": "integer", "minimum": 1 },
+        "parent": { "$ref": "#/$defs/handleOrNull" },
+        "name": { "type": "string" },
+        "signatureKind": { "enum": ["method", "field"] },
+        "signature": true,
+        "signatureBlobOffset": { "type": "integer", "minimum": 0 },
+        "signatureBlobLength": { "type": "integer", "minimum": 0 }
+      },
+      "required": ["kind", "table", "assembly", "rid", "parent", "name", "signatureKind", "signature", "signatureBlobOffset", "signatureBlobLength"],
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": { "properties": { "signatureKind": { "const": "method" } }, "required": ["signatureKind"] },
+          "then": { "properties": { "signature": { "$ref": "#/$defs/methodSig" } } }
+        },
+        {
+          "if": { "properties": { "signatureKind": { "const": "field" } }, "required": ["signatureKind"] },
+          "then": { "properties": { "signature": { "$ref": "#/$defs/typeNode" } } }
+        }
+      ]
+    },
+    "recordConstant": {
+      "type": "object",
+      "properties": {
+        "kind": { "const": "\u0043onstant" },
+        "table": { "const": 11 },
+        "assembly": { "type": "integer", "minimum": 0 },
+        "rid": { "type": "integer", "minimum": 1 },
+        "parent": { "$ref": "#/$defs/handle" },
+        "typeCode": { "$ref": "#/$defs/constantTypeCodes" },
+        "typeName": { "$ref": "#/$defs/constantTypeNames" },
+        "value": { "$ref": "#/$defs/constantValue" }
+      },
+      "required": ["kind", "table", "assembly", "rid", "parent", "typeCode", "typeName", "value"],
+      "additionalProperties": false
+    },
+    "recordCustomAttribute": {
+      "type": "object",
+      "properties": {
+        "kind": { "const": "CustomAttribute" },
+        "table": { "const": 12 },
+        "assembly": { "type": "integer", "minimum": 0 },
+        "rid": { "type": "integer", "minimum": 1 },
+        "parent": { "$ref": "#/$defs/handleOrNull" },
+        "constructor": { "$ref": "#/$defs/handle" },
+        "blobOffset": { "type": "integer", "minimum": 0 },
+        "blobLength": { "type": "integer", "minimum": 0 },
+        "blobSha256": { "$ref": "#/$defs/hex64" },
+        "value": {
+          "type": "object",
+          "properties": {
+            "fixedArguments": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "type": { "$ref": "#/$defs/typeNode" },
+                  "value": { "$ref": "#/$defs/caValue" }
+                },
+                "required": ["type", "value"],
+                "additionalProperties": false
+              }
+            },
+            "namedArguments": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "kind": { "enum": ["field", "property"] },
+                  "name": { "type": "string" },
+                  "type": { "$ref": "#/$defs/typeNode" },
+                  "value": { "$ref": "#/$defs/caValue" }
+                },
+                "required": ["kind", "name", "type", "value"],
+                "additionalProperties": false
+              }
+            }
+          },
+          "required": ["fixedArguments", "namedArguments"],
+          "additionalProperties": false
+        }
+      },
+      "required": ["kind", "table", "assembly", "rid", "parent", "constructor", "blobOffset", "blobLength", "blobSha256", "value"],
+      "additionalProperties": false
+    },
+    "recordFieldMarshal": {
+      "type": "object",
+      "properties": {
+        "kind": { "const": "FieldMarshal" },
+        "table": { "const": 13 },
+        "assembly": { "type": "integer", "minimum": 0 },
+        "rid": { "type": "integer", "minimum": 1 },
+        "parent": { "$ref": "#/$defs/handle" },
+        "marshalBlobOffset": { "type": "integer", "minimum": 0 },
+        "marshalBlobLength": { "type": "integer", "minimum": 0 },
+        "marshalBlobHex": { "$ref": "#/$defs/hexBlob" },
+        "nativeType": { "type": "integer", "minimum": -1 }
+      },
+      "required": ["kind", "table", "assembly", "rid", "parent", "marshalBlobOffset", "marshalBlobLength", "marshalBlobHex", "nativeType"],
+      "additionalProperties": false
+    },
+    "recordDeclSecurity": {
+      "type": "object",
+      "properties": {
+        "kind": { "const": "DeclSecurity" },
+        "table": { "const": 14 },
+        "assembly": { "type": "integer", "minimum": 0 },
+        "rid": { "type": "integer", "minimum": 1 },
+        "parent": { "$ref": "#/$defs/handleOrNull" },
+        "action": { "type": "integer", "minimum": 0 },
+        "actionName": {
+          "enum": ["Demand", "Assert", "Deny", "PermitOnly", "LinkDemand", "InheritanceDemand", "RequestMinimum", "RequestOptional", "RequestRefuse", "Unknown"]
+        },
+        "permissionSetOffset": { "type": "integer", "minimum": 0 },
+        "permissionSetLength": { "type": "integer", "minimum": 0 },
+        "permissionSetHex": { "$ref": "#/$defs/hexBlob" }
+      },
+      "required": ["kind", "table", "assembly", "rid", "parent", "action", "actionName", "permissionSetOffset", "permissionSetLength", "permissionSetHex"],
+      "additionalProperties": false
+    },
+    "recordClassLayout": {
+      "type": "object",
+      "properties": {
+        "kind": { "const": "ClassLayout" },
+        "table": { "const": 15 },
+        "assembly": { "type": "integer", "minimum": 0 },
+        "rid": { "type": "integer", "minimum": 1 },
+        "parent": { "$ref": "#/$defs/handle" },
+        "packingSize": { "type": "integer", "minimum": 0 },
+        "size": { "type": "integer", "minimum": 0 }
+      },
+      "required": ["kind", "table", "assembly", "rid", "parent", "packingSize", "size"],
+      "additionalProperties": false
+    },
+    "recordFieldLayout": {
+      "type": "object",
+      "properties": {
+        "kind": { "const": "FieldLayout" },
+        "table": { "const": 16 },
+        "assembly": { "type": "integer", "minimum": 0 },
+        "rid": { "type": "integer", "minimum": 1 },
+        "parent": { "$ref": "#/$defs/handle" },
+        "offset": { "type": "integer", "minimum": 0 }
+      },
+      "required": ["kind", "table", "assembly", "rid", "parent", "offset"],
+      "additionalProperties": false
+    },
+    "recordStandAloneSig": {
+      "type": "object",
+      "properties": {
+        "kind": { "const": "StandAloneSig" },
+        "table": { "const": 17 },
+        "assembly": { "type": "integer", "minimum": 0 },
+        "rid": { "type": "integer", "minimum": 1 },
+        "signatureKind": { "enum": ["method", "locals"] },
+        "signature": true,
+        "header": true,
+        "callingConvention": true,
+        "callingConventionName": true,
+        "locals": true,
+        "signatureBlobOffset": { "type": "integer", "minimum": 0 },
+        "signatureBlobLength": { "type": "integer", "minimum": 0 }
+      },
+      "required": ["kind", "table", "assembly", "rid", "signatureKind", "signatureBlobOffset", "signatureBlobLength"],
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": { "properties": { "signatureKind": { "const": "method" } }, "required": ["signatureKind"] },
+          "then": {
+            "required": ["signature"],
+            "properties": { "signature": { "$ref": "#/$defs/methodSig" } }
+          }
+        },
+        {
+          "if": { "properties": { "signatureKind": { "const": "locals" } }, "required": ["signatureKind"] },
+          "then": {
+            "required": ["header", "callingConvention", "callingConventionName", "locals"],
+            "properties": {
+              "header": { "type": "integer", "minimum": 0, "maximum": 255 },
+              "callingConvention": { "type": "integer", "minimum": 0, "maximum": 15 },
+              "callingConventionName": { "$ref": "#/$defs/callingConventionName" },
+              "locals": {
+                "type": "array",
+                "items": { "$ref": "#/$defs/typeNode" }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "recordEventMap": {
+      "type": "object",
+      "properties": {
+        "kind": { "const": "EventMap" },
+        "table": { "const": 18 },
+        "assembly": { "type": "integer", "minimum": 0 },
+        "rid": { "type": "integer", "minimum": 1 },
+        "parent": { "$ref": "#/$defs/handle" },
+        "events": { "$ref": "#/$defs/handleArray" }
+      },
+      "required": ["kind", "table", "assembly", "rid", "parent", "events"],
+      "additionalProperties": false
+    },
+    "recordEvent": {
+      "type": "object",
+      "properties": {
+        "kind": { "const": "Event" },
+        "table": { "const": 20 },
+        "assembly": { "type": "integer", "minimum": 0 },
+        "rid": { "type": "integer", "minimum": 1 },
+        "name": { "type": "string" },
+        "attributes": { "type": "integer", "minimum": 0 },
+        "type": { "$ref": "#/$defs/handle" },
+        "accessors": {
+          "type": "object",
+          "properties": {
+            "adder": { "$ref": "#/$defs/handleOrNull" },
+            "remover": { "$ref": "#/$defs/handleOrNull" },
+            "raiser": { "$ref": "#/$defs/handleOrNull" },
+            "others": { "$ref": "#/$defs/handleArray" }
+          },
+          "required": ["adder", "remover", "raiser", "others"],
+          "additionalProperties": false
+        }
+      },
+      "required": ["kind", "table", "assembly", "rid", "name", "attributes", "type", "accessors"],
+      "additionalProperties": false
+    },
+    "recordPropertyMap": {
+      "type": "object",
+      "properties": {
+        "kind": { "const": "PropertyMap" },
+        "table": { "const": 21 },
+        "assembly": { "type": "integer", "minimum": 0 },
+        "rid": { "type": "integer", "minimum": 1 },
+        "parent": { "$ref": "#/$defs/handle" },
+        "properties": { "$ref": "#/$defs/handleArray" }
+      },
+      "required": ["kind", "table", "assembly", "rid", "parent", "properties"],
+      "additionalProperties": false
+    },
+    "recordProperty": {
+      "type": "object",
+      "properties": {
+        "kind": { "const": "Property" },
+        "table": { "const": 23 },
+        "assembly": { "type": "integer", "minimum": 0 },
+        "rid": { "type": "integer", "minimum": 1 },
+        "name": { "type": "string" },
+        "attributes": { "type": "integer", "minimum": 0 },
+        "signature": { "$ref": "#/$defs/methodSig" },
+        "accessors": {
+          "type": "object",
+          "properties": {
+            "getter": { "$ref": "#/$defs/handleOrNull" },
+            "setter": { "$ref": "#/$defs/handleOrNull" },
+            "others": { "$ref": "#/$defs/handleArray" }
+          },
+          "required": ["getter", "setter", "others"],
+          "additionalProperties": false
+        }
+      },
+      "required": ["kind", "table", "assembly", "rid", "name", "attributes", "signature", "accessors"],
+      "additionalProperties": false
+    },
+    "recordMethodSemantics": {
+      "type": "object",
+      "properties": {
+        "kind": { "const": "MethodSemantics" },
+        "table": { "const": 24 },
+        "assembly": { "type": "integer", "minimum": 0 },
+        "rid": { "type": "integer", "minimum": 1 },
+        "association": { "$ref": "#/$defs/handle" },
+        "method": { "$ref": "#/$defs/handle" },
+        "semantics": { "type": "integer", "minimum": 0 },
+        "semanticsName": { "enum": ["Setter", "Getter", "Other", "AddOn", "RemoveOn", "Fire"] }
+      },
+      "required": ["kind", "table", "assembly", "rid", "association", "method", "semantics", "semanticsName"],
+      "additionalProperties": false
+    },
+    "recordMethodImpl": {
+      "type": "object",
+      "properties": {
+        "kind": { "const": "MethodImpl" },
+        "table": { "const": 25 },
+        "assembly": { "type": "integer", "minimum": 0 },
+        "rid": { "type": "integer", "minimum": 1 },
+        "declaringType": { "$ref": "#/$defs/handle" },
+        "methodBody": { "$ref": "#/$defs/handleOrNull" },
+        "methodDeclaration": { "$ref": "#/$defs/handleOrNull" }
+      },
+      "required": ["kind", "table", "assembly", "rid", "declaringType", "methodBody", "methodDeclaration"],
+      "additionalProperties": false
+    },
+    "recordModuleRef": {
+      "type": "object",
+      "properties": {
+        "kind": { "const": "ModuleRef" },
+        "table": { "const": 26 },
+        "assembly": { "type": "integer", "minimum": 0 },
+        "rid": { "type": "integer", "minimum": 1 },
+        "name": { "type": "string" }
+      },
+      "required": ["kind", "table", "assembly", "rid", "name"],
+      "additionalProperties": false
+    },
+    "recordTypeSpec": {
+      "type": "object",
+      "properties": {
+        "kind": { "const": "TypeSpec" },
+        "table": { "const": 27 },
+        "assembly": { "type": "integer", "minimum": 0 },
+        "rid": { "type": "integer", "minimum": 1 },
+        "signature": { "$ref": "#/$defs/typeNode" },
+        "signatureBlobOffset": { "type": "integer", "minimum": 0 },
+        "signatureBlobLength": { "type": "integer", "minimum": 0 }
+      },
+      "required": ["kind", "table", "assembly", "rid", "signature", "signatureBlobOffset", "signatureBlobLength"],
+      "additionalProperties": false
+    },
+    "recordImplMap": {
+      "type": "object",
+      "properties": {
+        "kind": { "const": "ImplMap" },
+        "table": { "const": 28 },
+        "assembly": { "type": "integer", "minimum": 0 },
+        "rid": { "type": "integer", "minimum": 1 },
+        "memberForwarded": { "$ref": "#/$defs/handle" },
+        "importName": { "type": "string" },
+        "importScope": { "$ref": "#/$defs/handleOrNull" },
+        "attributes": { "type": "integer", "minimum": 0 }
+      },
+      "required": ["kind", "table", "assembly", "rid", "memberForwarded", "importName", "importScope", "attributes"],
+      "additionalProperties": false
+    },
+    "recordFieldRva": {
+      "type": "object",
+      "properties": {
+        "kind": { "const": "FieldRva" },
+        "table": { "const": 29 },
+        "assembly": { "type": "integer", "minimum": 0 },
+        "rid": { "type": "integer", "minimum": 1 },
+        "parent": { "$ref": "#/$defs/handle" },
+        "rva": { "type": "integer", "minimum": 1 }
+      },
+      "required": ["kind", "table", "assembly", "rid", "parent", "rva"],
+      "additionalProperties": false
+    },
+    "recordAssembly": {
+      "type": "object",
+      "properties": {
+        "kind": { "const": "Assembly" },
+        "table": { "const": 32 },
+        "assembly": { "type": "integer", "minimum": 0 },
+        "rid": { "type": "integer", "minimum": 1 },
+        "name": { "type": "string" },
+        "version": { "type": "string" },
+        "culture": { "type": "string" },
+        "flags": { "type": "integer", "minimum": 0 },
+        "hashAlgorithm": { "type": "integer", "minimum": 0 },
+        "publicKeyHex": { "type": "string" },
+        "publicKeyToken": { "type": "string" }
+      },
+      "required": ["kind", "table", "assembly", "rid", "name", "version", "culture", "flags", "hashAlgorithm", "publicKeyHex", "publicKeyToken"],
+      "additionalProperties": false
+    },
+    "recordAssemblyRef": {
+      "type": "object",
+      "properties": {
+        "kind": { "const": "AssemblyRef" },
+        "table": { "const": 35 },
+        "assembly": { "type": "integer", "minimum": 0 },
+        "rid": { "type": "integer", "minimum": 1 },
+        "name": { "type": "string" },
+        "version": { "type": "string" },
+        "culture": { "type": "string" },
+        "flags": { "type": "integer", "minimum": 0 },
+        "hasPublicKey": { "type": "boolean" },
+        "publicKeyOrTokenHex": { "$ref": "#/$defs/hexBlob" },
+        "publicKeyToken": { "type": "string" },
+        "hashValueHex": { "$ref": "#/$defs/hexBlob" }
+      },
+      "required": ["kind", "table", "assembly", "rid", "name", "version", "culture", "flags", "hasPublicKey", "publicKeyOrTokenHex", "publicKeyToken", "hashValueHex"],
+      "additionalProperties": false
+    },
+    "recordAssemblyFile": {
+      "type": "object",
+      "properties": {
+        "kind": { "const": "AssemblyFile" },
+        "table": { "const": 38 },
+        "assembly": { "type": "integer", "minimum": 0 },
+        "rid": { "type": "integer", "minimum": 1 },
+        "name": { "type": "string" },
+        "hashValueHex": { "$ref": "#/$defs/hexBlob" },
+        "containsMetadata": { "type": "boolean" }
+      },
+      "required": ["kind", "table", "assembly", "rid", "name", "hashValueHex", "containsMetadata"],
+      "additionalProperties": false
+    },
+    "recordExportedType": {
+      "type": "object",
+      "properties": {
+        "kind": { "const": "ExportedType" },
+        "table": { "const": 39 },
+        "assembly": { "type": "integer", "minimum": 0 },
+        "rid": { "type": "integer", "minimum": 1 },
+        "name": { "type": "string" },
+        "namespace": { "type": "string" },
+        "attributes": { "type": "integer", "minimum": 0 },
+        "implementation": { "$ref": "#/$defs/handleOrNull" },
+        "isForwarder": { "type": "boolean" }
+      },
+      "required": ["kind", "table", "assembly", "rid", "name", "namespace", "attributes", "implementation", "isForwarder"],
+      "additionalProperties": false
+    },
+    "recordManifestResource": {
+      "type": "object",
+      "properties": {
+        "kind": { "const": "ManifestResource" },
+        "table": { "const": 40 },
+        "assembly": { "type": "integer", "minimum": 0 },
+        "rid": { "type": "integer", "minimum": 1 },
+        "name": { "type": "string" },
+        "attributes": { "type": "integer", "minimum": 0 },
+        "offset": { "type": "integer", "minimum": 0 },
+        "implementation": { "$ref": "#/$defs/handleOrNull" }
+      },
+      "required": ["kind", "table", "assembly", "rid", "name", "attributes", "offset", "implementation"],
+      "additionalProperties": false
+    },
+    "recordNestedClass": {
+      "type": "object",
+      "properties": {
+        "kind": { "const": "NestedClass" },
+        "table": { "const": 41 },
+        "assembly": { "type": "integer", "minimum": 0 },
+        "rid": { "type": "integer", "minimum": 1 },
+        "nested": { "$ref": "#/$defs/handle" },
+        "enclosing": { "$ref": "#/$defs/handle" }
+      },
+      "required": ["kind", "table", "assembly", "rid", "nested", "enclosing"],
+      "additionalProperties": false
+    },
+    "recordGenericParam": {
+      "type": "object",
+      "properties": {
+        "kind": { "const": "GenericParam" },
+        "table": { "const": 42 },
+        "assembly": { "type": "integer", "minimum": 0 },
+        "rid": { "type": "integer", "minimum": 1 },
+        "parent": { "$ref": "#/$defs/handleOrNull" },
+        "index": { "type": "integer", "minimum": 0 },
+        "attributes": { "type": "integer", "minimum": 0 },
+        "name": { "type": "string" }
+      },
+      "required": ["kind", "table", "assembly", "rid", "parent", "index", "attributes", "name"],
+      "additionalProperties": false
+    },
+    "recordMethodSpec": {
+      "type": "object",
+      "properties": {
+        "kind": { "const": "MethodSpec" },
+        "table": { "const": 43 },
+        "assembly": { "type": "integer", "minimum": 0 },
+        "rid": { "type": "integer", "minimum": 1 },
+        "method": { "$ref": "#/$defs/handle" },
+        "arguments": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/typeNode" }
+        },
+        "signatureBlobOffset": { "type": "integer", "minimum": 0 },
+        "signatureBlobLength": { "type": "integer", "minimum": 0 }
+      },
+      "required": ["kind", "table", "assembly", "rid", "method", "arguments", "signatureBlobOffset", "signatureBlobLength"],
+      "additionalProperties": false
+    },
+    "recordGenericParamConstraint": {
+      "type": "object",
+      "properties": {
+        "kind": { "const": "GenericParamConstraint" },
+        "table": { "const": 44 },
+        "assembly": { "type": "integer", "minimum": 0 },
+        "rid": { "type": "integer", "minimum": 1 },
+        "owner": { "$ref": "#/$defs/handle" },
+        "type": { "$ref": "#/$defs/handleOrNull" }
+      },
+      "required": ["kind", "table", "assembly", "rid", "owner", "type"],
+      "additionalProperties": false
+    },
+    "record": {
+      "oneOf": [
+        { "$ref": "#/$defs/recordModule" },
+        { "$ref": "#/$defs/recordTypeRef" },
+        { "$ref": "#/$defs/recordTypeDef" },
+        { "$ref": "#/$defs/recordField" },
+        { "$ref": "#/$defs/recordMethodDef" },
+        { "$ref": "#/$defs/recordParam" },
+        { "$ref": "#/$defs/recordInterfaceImpl" },
+        { "$ref": "#/$defs/recordMemberRef" },
+        { "$ref": "#/$defs/recordConstant" },
+        { "$ref": "#/$defs/recordCustomAttribute" },
+        { "$ref": "#/$defs/recordFieldMarshal" },
+        { "$ref": "#/$defs/recordDeclSecurity" },
+        { "$ref": "#/$defs/recordClassLayout" },
+        { "$ref": "#/$defs/recordFieldLayout" },
+        { "$ref": "#/$defs/recordStandAloneSig" },
+        { "$ref": "#/$defs/recordEventMap" },
+        { "$ref": "#/$defs/recordEvent" },
+        { "$ref": "#/$defs/recordPropertyMap" },
+        { "$ref": "#/$defs/recordProperty" },
+        { "$ref": "#/$defs/recordMethodSemantics" },
+        { "$ref": "#/$defs/recordMethodImpl" },
+        { "$ref": "#/$defs/recordModuleRef" },
+        { "$ref": "#/$defs/recordTypeSpec" },
+        { "$ref": "#/$defs/recordImplMap" },
+        { "$ref": "#/$defs/recordFieldRva" },
+        { "$ref": "#/$defs/recordAssembly" },
+        { "$ref": "#/$defs/recordAssemblyRef" },
+        { "$ref": "#/$defs/recordAssemblyFile" },
+        { "$ref": "#/$defs/recordExportedType" },
+        { "$ref": "#/$defs/recordManifestResource" },
+        { "$ref": "#/$defs/recordNestedClass" },
+        { "$ref": "#/$defs/recordGenericParam" },
+        { "$ref": "#/$defs/recordMethodSpec" },
+        { "$ref": "#/$defs/recordGenericParamConstraint" }
+      ]
+    }
+  }
+}
