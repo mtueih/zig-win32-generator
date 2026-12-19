@@ -6,27 +6,35 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
-  issues: write
-  pull-requests: write
+  contents: read
+
+concurrency:
+  group: win32metadata-update
+  cancel-in-progress: false
 
 jobs:
-  update:
+  propose:
     runs-on: windows-latest
+    timeout-minutes: 90
+    permissions:
+      contents: write
+      issues: write
+      pull-requests: write
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          persist-credentials: false
       - name: Read lock
         id: lock
         uses: ./.github/actions/read-lock
-      - uses: actions/setup-dotnet@v6
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           dotnet-version: '10.0.x'
-      - uses: mlugg/setup-zig@v2
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
         with:
           version: ${{ steps.lock.outputs.zig_version }}
-      - uses: actions/cache@v6
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .cache/win32metadata
           key: win32metadata-${{ steps.lock.outputs.win32metadata_version }}-${{ steps.lock.outputs.win32metadata_nupkg_sha256 }}
@@ -34,22 +42,21 @@ jobs:
         id: check
         env:
           GITHUB_TOKEN: ${{ github.token }}
+          CURRENT_VERSION: ${{ steps.lock.outputs.win32metadata_version }}
         shell: pwsh
         run: |
-          $result = & pwsh -NoProfile -File tools/Test-Win32MetadataUpdate.ps1 -CurrentVersion '${{ steps.lock.outputs.win32metadata_version }}'
+          $result = & pwsh -NoProfile -File tools/Test-Win32MetadataUpdate.ps1 -CurrentVersion $env:CURRENT_VERSION
+          if ($LASTEXITCODE -ne 0) { throw 'upstream release check failed' }
           $result | Set-Content -LiteralPath release-check.json -Encoding utf8NoBOM
           $obj = $result | ConvertFrom-Json
           "updateAvailable=$($obj.updateAvailable.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
           "latest=$($obj.latest)" >> $env:GITHUB_OUTPUT
-      - name: Stop when pinned
-        if: steps.check.outputs.updateAvailable != 'true'
-        shell: pwsh
-        run: Write-Output 'win32metadata is already pinned to the latest release'
       - name: Build baseline API report
         if: steps.check.outputs.updateAvailable == 'true'
         shell: pwsh
         run: |
           pwsh -NoProfile -File tools/Invoke-Win32Pipeline.ps1
+          if ($LASTEXITCODE -ne 0) { throw 'baseline pipeline failed' }
           Copy-Item zig-out/reports/api.json zig-out/reports/api-before.json -Force
       - name: Prepare candidate pin
         id: candidate
@@ -63,6 +70,7 @@ jobs:
             Invoke-WebRequest -Uri $check.assetUrl -OutFile $temp
             $hash = (Get-FileHash -LiteralPath $temp -Algorithm SHA256).Hash.ToLowerInvariant()
           }
+          if ($hash -notmatch '^[0-9a-f]{64}$') { throw 'candidate has no valid SHA-256' }
           $lock = Get-Content lock.json -Raw | ConvertFrom-Json
           $lock.win32metadata_version = [string]$check.latest
           $lock.win32metadata_nupkg_sha256 = $hash
@@ -70,69 +78,108 @@ jobs:
           "version=$($check.latest)" >> $env:GITHUB_OUTPUT
           "sha256=$hash" >> $env:GITHUB_OUTPUT
           "releaseUrl=$($check.releaseUrl)" >> $env:GITHUB_OUTPUT
-      - name: Verify candidate
+      - name: Verify candidate locally
         id: verify
         if: steps.check.outputs.updateAvailable == 'true'
         shell: pwsh
-        run: pwsh -NoProfile -File tools/Invoke-Tests.ps1 -Determinism
+        run: |
+          dotnet run --project exporter/WinmdExporter -c Release -- --self-test
+          if ($LASTEXITCODE -ne 0) { throw 'exporter self-tests failed' }
+          pwsh -NoProfile -File tools/tests/Test-PsTools.ps1
+          if ($LASTEXITCODE -ne 0) { throw 'PowerShell tool tests failed' }
+          pwsh -NoProfile -File tools/tests/Invoke-VerifyToolTests.ps1
+          if ($LASTEXITCODE -ne 0) { throw 'verification tool tests failed' }
+          pwsh -NoProfile -File tools/Invoke-Tests.ps1 -Determinism
+          if ($LASTEXITCODE -ne 0) { throw 'candidate verification failed' }
       - name: Classify API changes
         id: api
         if: steps.check.outputs.updateAvailable == 'true'
         shell: pwsh
         run: |
-          $r = & pwsh -NoProfile -File tools/Compare-Win32Api.ps1 `
-            -Before zig-out/reports/api-before.json -After zig-out/reports/api.json
+          $r = & pwsh -NoProfile -File tools/Compare-Win32Api.ps1 -Before zig-out/reports/api-before.json -After zig-out/reports/api.json
+          if ($LASTEXITCODE -ne 0) { throw 'API comparison failed' }
           $r | Set-Content zig-out/reports/api-diff.json -Encoding utf8NoBOM
           $obj = $r | ConvertFrom-Json
           "safeAdditive=$($obj.safeAdditive.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
+      - name: Create candidate commit
+        id: commit
+        if: steps.check.outputs.updateAvailable == 'true'
+        shell: pwsh
+        run: |
+          $baseSha = git rev-parse HEAD
+          if ($LASTEXITCODE -ne 0) { throw 'cannot resolve base SHA' }
+          "baseSha=$baseSha" >> $env:GITHUB_OUTPUT
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add lock.json
+          git commit -m 'chore: update win32metadata pin'
+          if ($LASTEXITCODE -ne 0) { throw 'candidate commit failed' }
+          $candidateSha = git rev-parse HEAD
+          if ($LASTEXITCODE -ne 0) { throw 'cannot resolve candidate SHA' }
+          "candidateSha=$candidateSha" >> $env:GITHUB_OUTPUT
       - name: Open or update tracking issue
         id: issue
         if: steps.check.outputs.updateAvailable == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
+          CANDIDATE_VERSION: ${{ steps.candidate.outputs.version }}
+          BASE_SHA: ${{ steps.commit.outputs.baseSha }}
+          CANDIDATE_SHA: ${{ steps.commit.outputs.candidateSha }}
+          RELEASE_URL: ${{ steps.candidate.outputs.releaseUrl }}
+          PINNED_VERSION: ${{ steps.lock.outputs.win32metadata_version }}
+          ASSET_SHA: ${{ steps.candidate.outputs.sha256 }}
+          VERIFY_OUTCOME: ${{ steps.verify.outcome }}
+          SAFE_ADDITIVE: ${{ steps.api.outputs.safeAdditive }}
         shell: pwsh
         run: |
-          $title = "Update win32metadata to ${{ steps.candidate.outputs.version }}"
+          $title = "Update win32metadata to $env:CANDIDATE_VERSION"
           $existing = gh issue list --state all --search "in:title `"$title`"" --json number --jq '.[0].number'
-          $body = @"
-          Pinned: ${{ steps.lock.outputs.win32metadata_version }}
-          Candidate: ${{ steps.candidate.outputs.version }}
-          Release: ${{ steps.candidate.outputs.releaseUrl }}
-          nupkg SHA-256: ${{ steps.candidate.outputs.sha256 }}
-          Verification: ${{ steps.verify.outcome }}
-          Safe additive API change: ${{ steps.api.outputs.safeAdditive }}
-          "@
+          if ($LASTEXITCODE -ne 0) { throw 'issue lookup failed' }
+          $body = "Pinned: $env:PINNED_VERSION`nCandidate: $env:CANDIDATE_VERSION`nBase SHA: $env:BASE_SHA`nCandidate SHA: $env:CANDIDATE_SHA`nRelease: $env:RELEASE_URL`nnupkg SHA-256: $env:ASSET_SHA`nLocal verification: $env:VERIFY_OUTCOME`nSafe additive API signal: $env:SAFE_ADDITIVE`nMerge requires the independent verify check on this exact PR head and human review."
           if ([string]::IsNullOrWhiteSpace($existing)) {
-            $url = gh issue create --title $title --body $body --assignee mtueih
+            $url = gh issue create --title $title --body $body
           } else {
             $url = gh issue comment $existing --body $body
           }
+          if ($LASTEXITCODE -ne 0) { throw 'tracking issue update failed' }
           "url=$url" >> $env:GITHUB_OUTPUT
-      - name: Open candidate pull request
+      - name: Publish candidate pull request without merging
         if: steps.check.outputs.updateAvailable == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          CANDIDATE_VERSION: ${{ steps.candidate.outputs.version }}
+          BASE_SHA: ${{ steps.commit.outputs.baseSha }}
+          CANDIDATE_SHA: ${{ steps.commit.outputs.candidateSha }}
+          ISSUE_URL: ${{ steps.issue.outputs.url }}
+          VERIFY_OUTCOME: ${{ steps.verify.outcome }}
+          SAFE_ADDITIVE: ${{ steps.api.outputs.safeAdditive }}
         shell: pwsh
         run: |
-          $branch = "automation/win32metadata-${{ steps.candidate.outputs.version }}"
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git checkout -B $branch
-          git add lock.json
-          git commit -m "chore: update win32metadata pin"
-          git push --force-with-lease origin HEAD:$branch
-          $body = "Tracking issue: ${{ steps.issue.outputs.url }}`nVerification: ${{ steps.verify.outcome }}`nSafe additive API change: ${{ steps.api.outputs.safeAdditive }}"
-          gh pr create --base main --head $branch --title "Update win32metadata to ${{ steps.candidate.outputs.version }}" --body $body || gh pr view $branch
-      - name: Auto-merge safe candidate
-        if: steps.check.outputs.updateAvailable == 'true' && steps.verify.outcome == 'success' && steps.api.outputs.safeAdditive == 'true'
-        continue-on-error: true
-        env:
-          GH_TOKEN: ${{ github.token }}
-        shell: pwsh
-        run: gh pr merge "automation/win32metadata-${{ steps.candidate.outputs.version }}" --merge
-      - name: Upload candidate package
-        if: steps.check.outputs.updateAvailable == 'true' && steps.verify.outcome == 'success'
-        uses: actions/upload-artifact@v7
+          $branch = "automation/win32metadata-$env:CANDIDATE_VERSION"
+          $pushUrl = "https://x-access-token:$env:GH_TOKEN@github.com/$env:REPOSITORY.git"
+          $remoteRef = git ls-remote --heads $pushUrl "refs/heads/$branch"
+          if ($LASTEXITCODE -ne 0) { throw 'cannot inspect candidate remote ref' }
+          $expectedRemote = if ([string]::IsNullOrWhiteSpace($remoteRef)) { '' } else { @($remoteRef -split '\s+')[0] }
+          $lease = if ($expectedRemote) { "--force-with-lease=refs/heads/${branch}:$expectedRemote" } else { "--force-with-lease=refs/heads/${branch}:" }
+          git push $lease $pushUrl "$env:CANDIDATE_SHA`:refs/heads/$branch"
+          if ($LASTEXITCODE -ne 0) { throw 'candidate push failed' }
+          $body = "Tracking issue: $env:ISSUE_URL`nBase SHA: $env:BASE_SHA`nCandidate SHA: $env:CANDIDATE_SHA`nLocal verification: $env:VERIFY_OUTCOME`nSafe additive API signal: $env:SAFE_ADDITIVE`n`nDo not merge from this signal. Confirm the PR head equals Candidate SHA, inspect the reports, require the independent verify check on that SHA, and obtain human approval. See .github/CI-GOVERNANCE.md."
+          $existingPr = gh pr list --head $branch --state open --json number --jq '.[0].number'
+          if ($LASTEXITCODE -ne 0) { throw 'PR lookup failed' }
+          if ([string]::IsNullOrWhiteSpace($existingPr)) {
+            gh pr create --base main --head $branch --title "Update win32metadata to $env:CANDIDATE_VERSION" --body $body
+          } else {
+            gh pr edit $existingPr --body $body
+          }
+          if ($LASTEXITCODE -ne 0) { throw 'candidate PR publication failed' }
+      - name: Upload candidate evidence
+        if: always() && steps.check.outputs.updateAvailable == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: win32-package-${{ steps.candidate.outputs.version }}
-          path: zig-out/package
+          name: win32metadata-candidate-${{ steps.candidate.outputs.version }}
+          path: |
+            zig-out/package
+            zig-out/reports
+            release-check.json
+          if-no-files-found: warn

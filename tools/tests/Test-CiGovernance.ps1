@@ -1,0 +1,73 @@
+#!/usr/bin/env pwsh
+# SPDX-License-Identifier: ISC
+[CmdletBinding()]
+param()
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+$repoRoot = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
+$workflowDir = Join-Path $repoRoot '.github/workflows'
+$failures = [System.Collections.Generic.List[string]]::new()
+
+function Assert-Condition {
+    param([bool]$Condition, [string]$Message)
+    if (-not $Condition) { [void]$failures.Add($Message) }
+}
+
+$expectedPins = @{
+    'actions/checkout' = '3d3c42e5aac5ba805825da76410c181273ba90b1'
+    'actions/setup-dotnet' = '0f4a354dd5547a28c70b7853dbd95d5b67886e73'
+    'mlugg/setup-zig' = 'd1434d08867e3ee9daa34448df10607b98908d29'
+    'actions/cache' = '55cc8345863c7cc4c66a329aec7e433d2d1c52a9'
+    'actions/upload-artifact' = 'cf430e030ddbb5b0abf93d22962f4752f3646cd9'
+}
+
+foreach ($file in Get-ChildItem -LiteralPath $workflowDir -Filter '*.yml' -File) {
+    $text = Get-Content -LiteralPath $file.FullName -Raw
+    Assert-Condition ($text -match '(?m)^permissions:\s*\r?\n\s+contents: read\s*\r?\n') "$($file.Name): workflow default must be contents: read"
+    Assert-Condition ($text -notmatch 'continue-on-error:\s*true') "$($file.Name): failures must not be hidden"
+    Assert-Condition ($text -notmatch 'gh pr merge|gh pr ready|--auto') "$($file.Name): update automation must not merge"
+    Assert-Condition ($text -notmatch 'pull_request_target') "$($file.Name): privileged fork-code trigger is forbidden"
+    foreach ($match in [regex]::Matches($text, '(?m)^\s*-?\s*uses:\s*([^\s#]+)(?:\s*#\s*(v[^\s]+))?')) {
+        $reference = $match.Groups[1].Value
+        if ($reference.StartsWith('./')) { continue }
+        $parts = $reference -split '@'
+        Assert-Condition ($parts.Count -eq 2 -and $expectedPins.ContainsKey($parts[0])) "$($file.Name): unexpected external action $reference"
+        if ($parts.Count -eq 2 -and $expectedPins.ContainsKey($parts[0])) {
+            Assert-Condition ($parts[1] -ceq $expectedPins[$parts[0]]) "$($file.Name): wrong or non-SHA pin for $($parts[0])"
+            Assert-Condition ($match.Groups[2].Success) "$($file.Name): missing release-version comment for $($parts[0])"
+        }
+    }
+}
+
+$verify = Get-Content -LiteralPath (Join-Path $workflowDir 'verify.yml') -Raw
+Assert-Condition ($verify -match '(?m)^\s+verify:\s*\r?\n\s+name: verify\s*\r?\n') 'independent required check must have stable job name verify'
+Assert-Condition ($verify -match 'dotnet run --project exporter/WinmdExporter -c Release -- --self-test') 'verify must run Release exporter self-tests'
+Assert-Condition ($verify.Contains('tools/tests/Test-PsTools.ps1') -and $verify.Contains('tools/tests/Invoke-VerifyToolTests.ps1')) 'verify must run both PowerShell test suites'
+Assert-Condition ($verify.Contains('tools/Invoke-Tests.ps1 -Determinism')) 'verify must run full pipeline/determinism/ABI/runtime suite'
+Assert-Condition ($verify -match "cancel-in-progress:\s*\$\{\{ github.event_name == 'pull_request' \}\}") 'required main checks must not be cancelled by a later push'
+
+foreach ($name in @('win32metadata-update.yml', 'zig-update.yml')) {
+    $text = Get-Content -LiteralPath (Join-Path $workflowDir $name) -Raw
+    Assert-Condition ($text -match '(?s)permissions:\s*\r?\n\s+contents: write\s*\r?\n\s+issues: write\s*\r?\n\s+pull-requests: write') "${name}: candidate job needs only scoped write permissions"
+    Assert-Condition ($text.Contains('persist-credentials: false')) "${name}: checkout must not persist write credentials"
+    Assert-Condition ($text.Contains('git rev-parse HEAD') -and $text.Contains('candidateSha')) "${name}: candidate commit SHA must be recorded"
+    Assert-Condition ($text.Contains('--force-with-lease=refs/heads/') -and $text.Contains('git ls-remote')) "${name}: remote update must use an explicit observed lease"
+    Assert-Condition ($text.Contains('CANDIDATE_SHA`:refs/heads/')) "${name}: push must bind the recorded candidate SHA"
+    Assert-Condition ($text.Contains('independent verify check') -and $text.Contains('human')) "${name}: PR must require independent verification and human review"
+    Assert-Condition ($text.Contains('tools/Invoke-Tests.ps1 -Determinism')) "${name}: local candidate verification must remain complete"
+}
+
+$dependabot = Get-Content -LiteralPath (Join-Path $repoRoot '.github/dependabot.yml') -Raw
+Assert-Condition ($dependabot.Contains('package-ecosystem: github-actions') -and $dependabot.Contains('interval: weekly')) 'Dependabot must propose weekly action updates'
+$zigUpdate = Get-Content -LiteralPath (Join-Path $workflowDir 'zig-update.yml') -Raw
+Assert-Condition ($zigUpdate.Contains('$LASTEXITCODE -notin @(0, 2)')) 'directory differences must remain reviewable instead of aborting the candidate PR'
+$governance = Get-Content -LiteralPath (Join-Path $repoRoot '.github/CI-GOVERNANCE.md') -Raw
+Assert-Condition ($governance.Contains('repository administrator') -and $governance.Contains('`verify`') -and $governance.Contains('No protected') ) 'governance must document administrator-owned protection without claiming it exists'
+
+if ($failures.Count -gt 0) {
+    $failures | ForEach-Object { Write-Host "FAIL $_" }
+    exit 1
+}
+Write-Host 'PASS CI governance static policy'
+exit 0

@@ -1,0 +1,13 @@
+# Code owners for zig-win32-generator.
+#
+# Paths are relative to the repository root. A trailing "/**" matches every file
+# below the directory, recursively.
+#
+# Note: this file only assigns review responsibility. Branch protection, the
+# required "verify" check, and human approval are configured by a repository
+# administrator outside of this file - see .github/CI-GOVERNANCE.md.
+
+/src/**            @mtueih
+/exporter/**        @mtueih
+/tools/**           @mtueih
+/.github/workflows/** @mtueih

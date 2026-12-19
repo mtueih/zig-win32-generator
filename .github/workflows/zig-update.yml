@@ -6,72 +6,71 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
-  issues: write
-  pull-requests: write
+  contents: read
+
+concurrency:
+  group: zig-update
+  cancel-in-progress: false
 
 jobs:
-  check:
+  propose:
     runs-on: windows-latest
+    timeout-minutes: 90
+    permissions:
+      contents: write
+      issues: write
+      pull-requests: write
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          persist-credentials: false
       - name: Read lock
         id: lock
         uses: ./.github/actions/read-lock
       - name: Resolve latest stable Zig
         id: candidate
         shell: pwsh
+        env:
+          CURRENT_VERSION: ${{ steps.lock.outputs.zig_version }}
         run: |
           $index = Invoke-RestMethod -Uri 'https://ziglang.org/download/index.json'
-          $current = '${{ steps.lock.outputs.zig_version }}'
-          function Split-Version([string]$v) {
-            $m = [regex]::Match($v, '^(\d+)\.(\d+)\.(\d+)$')
-            if (-not $m.Success) { return $null }
-            return @([int]$m.Groups[1].Value, [int]$m.Groups[2].Value, [int]$m.Groups[3].Value)
-          }
-          $cur = Split-Version $current
+          $currentParts = $env:CURRENT_VERSION -split '\.'
           $best = $null
-          $bestParts = $null
           foreach ($prop in $index.PSObject.Properties) {
-            $parts = Split-Version $prop.Name
-            if ($null -eq $parts) { continue }
-            if ($parts[0] -ne $cur[0] -or $parts[1] -ne $cur[1]) { continue }
-            if ($parts[2] -le $cur[2]) { continue }
-            if ($null -eq $bestParts -or $parts[2] -gt $bestParts[2]) {
-              $best = $prop.Name
-              $bestParts = $parts
-            }
+            if ($prop.Name -notmatch '^\d+\.\d+\.\d+$') { continue }
+            $parts = $prop.Name -split '\.'
+            if ([int]$parts[0] -ne [int]$currentParts[0] -or [int]$parts[1] -ne [int]$currentParts[1]) { continue }
+            if ([int]$parts[2] -le [int]$currentParts[2]) { continue }
+            if ($null -eq $best -or [int]$parts[2] -gt [int]($best -split '\.')[2]) { $best = $prop.Name }
           }
           "latestPatch=$best" >> $env:GITHUB_OUTPUT
-          "available=$([string]::IsNullOrWhiteSpace($best) -eq $false ? 'true' : 'false')" >> $env:GITHUB_OUTPUT
-      - name: Stop when no patch update
-        if: steps.candidate.outputs.available != 'true'
-        shell: pwsh
-        run: Write-Output 'No newer Zig patch release for the pinned minor line'
+          "available=$($null -ne $best ? 'true' : 'false')" >> $env:GITHUB_OUTPUT
       - name: Report minor or major release for manual review
         if: steps.candidate.outputs.available != 'true'
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
+          CURRENT_VERSION: ${{ steps.lock.outputs.zig_version }}
         run: |
           $index = Invoke-RestMethod -Uri 'https://ziglang.org/download/index.json'
-          $cur = '${{ steps.lock.outputs.zig_version }}' -split '\.'
+          $cur = [version]$env:CURRENT_VERSION
           $latest = $index.PSObject.Properties.Name | Where-Object { $_ -match '^\d+\.\d+\.\d+$' } | Sort-Object { [version]$_ } -Descending | Select-Object -First 1
-          if ([version]$latest -le [version]$cur) { return }
+          if ($null -eq $latest -or [version]$latest -le $cur) { return }
           $title = "Update Zig to $latest"
           $existing = gh issue list --state all --search "in:title `"$title`"" --json number --jq '.[0].number'
+          if ($LASTEXITCODE -ne 0) { throw 'issue lookup failed' }
           $body = "Pinned: $cur`nLatest stable: $latest`nThis is a minor or major update and requires manual migration."
-          if ([string]::IsNullOrWhiteSpace($existing)) { gh issue create --title $title --body $body --assignee mtueih } else { gh issue comment $existing --body $body }
+          if ([string]::IsNullOrWhiteSpace($existing)) { gh issue create --title $title --body $body } else { gh issue comment $existing --body $body }
+          if ($LASTEXITCODE -ne 0) { throw 'manual-review issue update failed' }
       - name: Setup current Zig
         if: steps.candidate.outputs.available == 'true'
-        uses: mlugg/setup-zig@v2
+        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
         with:
           version: ${{ steps.lock.outputs.zig_version }}
       - name: Setup .NET
         if: steps.candidate.outputs.available == 'true'
-        uses: actions/setup-dotnet@v6
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           dotnet-version: '10.0.x'
       - name: Build baseline library
@@ -79,52 +78,87 @@ jobs:
         shell: pwsh
         run: |
           pwsh -NoProfile -File tools/Invoke-Win32Pipeline.ps1
+          if ($LASTEXITCODE -ne 0) { throw 'baseline pipeline failed' }
           Copy-Item zig-out/library zig-out/library-baseline -Recurse -Force
       - name: Update Zig pin
-        id: update
         if: steps.candidate.outputs.available == 'true'
         shell: pwsh
+        env:
+          LATEST_PATCH: ${{ steps.candidate.outputs.latestPatch }}
         run: |
           $lock = Get-Content lock.json -Raw | ConvertFrom-Json
-          $lock.zig_version = '${{ steps.candidate.outputs.latestPatch }}'
+          $lock.zig_version = $env:LATEST_PATCH
           $lock | ConvertTo-Json -Depth 5 | Set-Content lock.json -Encoding utf8NoBOM
       - name: Setup candidate Zig
         if: steps.candidate.outputs.available == 'true'
-        uses: mlugg/setup-zig@v2
+        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
         with:
           version: ${{ steps.candidate.outputs.latestPatch }}
-      - name: Verify candidate
+      - name: Verify candidate locally
         id: verify
         if: steps.candidate.outputs.available == 'true'
         shell: pwsh
-        run: pwsh -NoProfile -File tools/Invoke-Tests.ps1 -Determinism
+        run: |
+          dotnet run --project exporter/WinmdExporter -c Release -- --self-test
+          if ($LASTEXITCODE -ne 0) { throw 'exporter self-tests failed' }
+          pwsh -NoProfile -File tools/tests/Test-PsTools.ps1
+          if ($LASTEXITCODE -ne 0) { throw 'PowerShell tool tests failed' }
+          pwsh -NoProfile -File tools/tests/Invoke-VerifyToolTests.ps1
+          if ($LASTEXITCODE -ne 0) { throw 'verification tool tests failed' }
+          pwsh -NoProfile -File tools/Invoke-Tests.ps1 -Determinism
+          if ($LASTEXITCODE -ne 0) { throw 'candidate verification failed' }
       - name: Compare generated library
         id: compare
         if: steps.candidate.outputs.available == 'true'
         shell: pwsh
         run: |
           $r = & pwsh -NoProfile -File tools/Compare-Directories.ps1 -Left zig-out/library-baseline -Right zig-out/library
+          if ($LASTEXITCODE -notin @(0, 2)) { throw 'library comparison failed' }
           $obj = $r | ConvertFrom-Json
+          if ($null -eq $obj.identical) { throw 'library comparison returned no decision' }
           "identical=$($obj.identical.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
-      - name: Open candidate pull request
+      - name: Create candidate commit
+        id: commit
+        if: steps.candidate.outputs.available == 'true'
+        shell: pwsh
+        run: |
+          $baseSha = git rev-parse HEAD
+          if ($LASTEXITCODE -ne 0) { throw 'cannot resolve base SHA' }
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add lock.json
+          git commit -m 'chore: update Zig pin'
+          if ($LASTEXITCODE -ne 0) { throw 'candidate commit failed' }
+          $candidateSha = git rev-parse HEAD
+          if ($LASTEXITCODE -ne 0) { throw 'cannot resolve candidate SHA' }
+          "baseSha=$baseSha" >> $env:GITHUB_OUTPUT
+          "candidateSha=$candidateSha" >> $env:GITHUB_OUTPUT
+      - name: Publish candidate pull request without merging
         if: steps.candidate.outputs.available == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          LATEST_PATCH: ${{ steps.candidate.outputs.latestPatch }}
+          BASE_SHA: ${{ steps.commit.outputs.baseSha }}
+          CANDIDATE_SHA: ${{ steps.commit.outputs.candidateSha }}
+          VERIFY_OUTCOME: ${{ steps.verify.outcome }}
+          IDENTICAL: ${{ steps.compare.outputs.identical }}
         shell: pwsh
         run: |
-          $branch = "automation/zig-${{ steps.candidate.outputs.latestPatch }}"
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git checkout -B $branch
-          git add lock.json
-          git commit -m "chore: update Zig pin"
-          git push --force-with-lease origin HEAD:$branch
-          $body = "Verification: ${{ steps.verify.outcome }}`nGenerated library identical: ${{ steps.compare.outputs.identical }}"
-          gh pr create --base main --head $branch --title "Update Zig to ${{ steps.candidate.outputs.latestPatch }}" --body $body || gh pr view $branch
-      - name: Auto-merge safe patch
-        if: steps.candidate.outputs.available == 'true' && steps.verify.outcome == 'success' && steps.compare.outputs.identical == 'true'
-        continue-on-error: true
-        env:
-          GH_TOKEN: ${{ github.token }}
-        shell: pwsh
-        run: gh pr merge "automation/zig-${{ steps.candidate.outputs.latestPatch }}" --merge
+          $branch = "automation/zig-$env:LATEST_PATCH"
+          $pushUrl = "https://x-access-token:$env:GH_TOKEN@github.com/$env:REPOSITORY.git"
+          $remoteRef = git ls-remote --heads $pushUrl "refs/heads/$branch"
+          if ($LASTEXITCODE -ne 0) { throw 'cannot inspect candidate remote ref' }
+          $expectedRemote = if ([string]::IsNullOrWhiteSpace($remoteRef)) { '' } else { @($remoteRef -split '\s+')[0] }
+          $lease = if ($expectedRemote) { "--force-with-lease=refs/heads/${branch}:$expectedRemote" } else { "--force-with-lease=refs/heads/${branch}:" }
+          git push $lease $pushUrl "$env:CANDIDATE_SHA`:refs/heads/$branch"
+          if ($LASTEXITCODE -ne 0) { throw 'candidate push failed' }
+          $body = "Base SHA: $env:BASE_SHA`nCandidate SHA: $env:CANDIDATE_SHA`nLocal verification: $env:VERIFY_OUTCOME`nGenerated library identical: $env:IDENTICAL`n`nEquality is not merge authorization. Confirm the PR head equals Candidate SHA, require the independent verify check on that SHA, and obtain human approval. See .github/CI-GOVERNANCE.md."
+          $existingPr = gh pr list --head $branch --state open --json number --jq '.[0].number'
+          if ($LASTEXITCODE -ne 0) { throw 'PR lookup failed' }
+          if ([string]::IsNullOrWhiteSpace($existingPr)) {
+            gh pr create --base main --head $branch --title "Update Zig to $env:LATEST_PATCH" --body $body
+          } else {
+            gh pr edit $existingPr --body $body
+          }
+          if ($LASTEXITCODE -ne 0) { throw 'candidate PR publication failed' }
