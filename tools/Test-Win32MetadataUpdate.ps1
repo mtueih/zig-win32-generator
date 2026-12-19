@@ -21,6 +21,20 @@ function Get-VersionParts {
     if (-not $match.Success) {
         throw "invalid version '$Value': expected major.minor.patch with an optional prerelease suffix"
     }
+    foreach ($groupIndex in 1..3) {
+        $numeric = $match.Groups[$groupIndex].Value
+        if ($numeric.Length -gt 1 -and $numeric.StartsWith('0')) {
+            throw "invalid version '$Value': numeric core identifiers must not have leading zeros"
+        }
+    }
+    if ($match.Groups[4].Success) {
+        foreach ($identifier in ($match.Groups[4].Value -split '\.')) {
+            if ([string]::IsNullOrEmpty($identifier) -or $identifier -notmatch '^[0-9A-Za-z-]+$' -or
+                ($identifier -match '^[0-9]+$' -and $identifier.Length -gt 1 -and $identifier.StartsWith('0'))) {
+                throw "invalid version '$Value': malformed prerelease identifier '$identifier'"
+            }
+        }
+    }
 
     $normalized = "$($match.Groups[1].Value).$($match.Groups[2].Value).$($match.Groups[3].Value)"
     if ($match.Groups[4].Success) {
@@ -45,6 +59,36 @@ function Compare-VersionParts {
         if ($Left.$component -gt $Right.$component) { return 1 }
         if ($Left.$component -lt $Right.$component) { return -1 }
     }
+    if ($null -eq $Left.Prerelease -and $null -ne $Right.Prerelease) { return 1 }
+    if ($null -ne $Left.Prerelease -and $null -eq $Right.Prerelease) { return -1 }
+    if ($null -eq $Left.Prerelease) { return 0 }
+
+    $leftIds = $Left.Prerelease -split '\.'
+    $rightIds = $Right.Prerelease -split '\.'
+    for ($i = 0; $i -lt [Math]::Min($leftIds.Count, $rightIds.Count); $i++) {
+        $a = $leftIds[$i]
+        $b = $rightIds[$i]
+        $aNumeric = $a -match '^[0-9]+$'
+        $bNumeric = $b -match '^[0-9]+$'
+        if ($aNumeric -and $bNumeric) {
+            # Valid numeric identifiers have no leading zeros; compare without overflow.
+            if ($a.Length -ne $b.Length) {
+                if ($a.Length -gt $b.Length) { return 1 }
+                return -1
+            }
+            $numericOrder = [string]::CompareOrdinal($a, $b)
+            if ($numericOrder -ne 0) { return [Math]::Sign($numericOrder) }
+            continue
+        }
+        if ($aNumeric -ne $bNumeric) {
+            if ($aNumeric) { return -1 }
+            return 1
+        }
+        $lexicalOrder = [string]::CompareOrdinal($a, $b)
+        if ($lexicalOrder -ne 0) { return [Math]::Sign($lexicalOrder) }
+    }
+    if ($leftIds.Count -gt $rightIds.Count) { return 1 }
+    if ($leftIds.Count -lt $rightIds.Count) { return -1 }
     return 0
 }
 

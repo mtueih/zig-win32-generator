@@ -21,8 +21,8 @@ pub const Renderer = struct {
     pub fn render(self: *Renderer, t: *const ir.Type, is_const: bool, bare: bool) []const u8 {
         return switch (t.*) {
             .modified => |m| blk: {
-                const modifier = self.db.bundle.nameOfHandle(m.modifier);
-                const const_modifier = std.mem.eql(u8, modifier.name, "IsConst") or std.mem.eql(u8, modifier.name, "Const");
+                const named = ir.namedOf(m.modifier);
+                const const_modifier = if (named) |n| self.db.bundle.isConstModifier(n.handle) else false;
                 break :blk self.render(m.unmodified, is_const or const_modifier, bare);
             },
             .primitive => |p| primText(p.code),
@@ -42,7 +42,14 @@ pub const Renderer = struct {
                         break :blk "?*anyopaque";
                     }
                 }
-                const inner_text = self.render(u.inner, false, true);
+                // A pointer to a COM interface is a pointer to an optional
+                // interface pointer (`?*?*Iface`), not a pointer to the union
+                // value. Render the pointee non-bare so its own `?*` survives.
+                const pointee_is_com: bool = if (ir.namedOf(ir.unwrapModified(u.inner))) |n| b: {
+                    const name = self.db.bundle.nameOfHandle(n.handle);
+                    break :b self.db.isCom(name.ns, name.name);
+                } else false;
+                const inner_text = self.render(u.inner, false, if (pointee_is_com) false else true);
                 const prefix: []const u8 = if (bare) "*" else "?*";
                 if (pointee_const) break :blk std.fmt.allocPrint(self.arena, "{s}const {s}", .{ prefix, inner_text }) catch @panic("oom");
                 break :blk std.fmt.allocPrint(self.arena, "{s}{s}", .{ prefix, inner_text }) catch @panic("oom");
@@ -76,6 +83,7 @@ pub const Renderer = struct {
             .genericInst => |g| self.render(g.generic, is_const, bare),
             .genericTypeParam, .genericMethodParam => "anytype",
             .serializedType => |n| self.unresolved("<serialized>", n, bare),
+            .systemType => self.unresolved("<system-type>", "System.Type", bare),
             .functionPointer => |m| blk: {
                 const text = self.renderFnPtr(&m);
                 break :blk if (bare) text else std.fmt.allocPrint(self.arena, "?{s}", .{text}) catch @panic("oom");
@@ -93,7 +101,7 @@ pub const Renderer = struct {
         if (m.vararg()) {
             if (m.parameter_types.len > 0) out.appendSlice(self.arena, ", ...") catch @panic("oom") else out.appendSlice(self.arena, "...") catch @panic("oom");
         }
-        const cc: []const u8 = if (m.vararg()) ".c" else ".winapi";
+        const cc = overrides.callconvFromMethodSig(m);
         out.print(self.arena, ") callconv({s}) ", .{cc}) catch @panic("oom");
         out.appendSlice(self.arena, self.render(m.return_type, false, false)) catch @panic("oom");
         out.appendSlice(self.arena, ";") catch @panic("oom");
@@ -125,6 +133,9 @@ pub const Renderer = struct {
         const qual = self.qualify(ns, name);
         if (self.db.isPointerLike(ns, name)) {
             if (bare) return qual;
+            if (self.db.isCom(ns, name)) {
+                return std.fmt.allocPrint(self.arena, "?*{s}", .{qual}) catch @panic("oom");
+            }
             return std.fmt.allocPrint(self.arena, "?{s}", .{qual}) catch @panic("oom");
         }
         return qual;
@@ -141,8 +152,9 @@ pub const Renderer = struct {
         if (self.db.failures <= 50) {
             self.db.diag.print(self.arena, "error: unresolved named type {s}::{s} from {s}; no emitted declaration or explicit projection\n", .{ ns, name, self.cur_ns }) catch {};
         }
-        _ = bare;
-        return "void";
+        // Generation is rejected when failures is nonzero. Keep any temporary
+        // diagnostic artifact pointer-shaped rather than inventing a value ABI.
+        return if (bare) "*anyopaque" else "?*anyopaque";
     }
 
     fn qualify(self: *Renderer, ns: []const u8, name: []const u8) []const u8 {

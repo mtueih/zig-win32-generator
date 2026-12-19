@@ -31,13 +31,18 @@ x86-windows-gnu,x86_64-windows-gnu,aarch64-windows-gnu when unset.
 
 .EXAMPLE
 pwsh -NoProfile -File tools/Test-AllNamespaces.ps1 -BindingsDir zig-out/win32 -Targets x86_64-windows-gnu -Jobs 4
+
+.PARAMETER ReportPath
+Optional JSON summary. The existing text output and failure-detail files remain
+unchanged; the report records the exact target list and semantic-only scope.
 #>
 #requires -Version 7.0
 [CmdletBinding()]
 param(
     [string]$BindingsDir,
     [int]$Jobs = 0,
-    [string[]]$Targets
+    [string[]]$Targets,
+    [string]$ReportPath
 )
 
 Set-StrictMode -Version Latest
@@ -173,6 +178,8 @@ $done = 0
 $failures = [System.Collections.Generic.List[object]]::new()
 $stopwatch = [System.Diagnostics.Stopwatch]::StartNew()
 $exitCode = 0
+$zigVersion = 'unknown'
+try { $zigVersion = ((& $Zig version 2>&1) | ForEach-Object { $_.ToString() }) -join ' ' } catch { }
 
 try {
     if ([string]::IsNullOrEmpty($SavedGlobalCache)) {
@@ -272,6 +279,25 @@ try {
     }
     [Environment]::SetEnvironmentVariable('ZIG_GLOBAL_CACHE_DIR', $SavedGlobalCache, 'Process')
     [Environment]::SetEnvironmentVariable('ZIG_LOCAL_CACHE_DIR', $SavedLocalCache, 'Process')
+}
+
+if (-not [string]::IsNullOrWhiteSpace($ReportPath)) {
+    if (-not [System.IO.Path]::IsPathRooted($ReportPath)) { $ReportPath = Join-Path $RepoRoot $ReportPath }
+    $ReportPath = [System.IO.Path]::GetFullPath($ReportPath)
+    $report = [ordered]@{
+        schema = 'win32zig-namespace-check-v1'
+        scope = 'semantic analysis only; no link or execution'
+        zigVersion = $zigVersion
+        targets = $targetList.ToArray()
+        namespaceFiles = $sortedFiles.Count
+        checks = $total
+        failures = $failures.Count
+        exitCode = $exitCode
+    }
+    $parent = Split-Path -Parent $ReportPath
+    if (-not [string]::IsNullOrEmpty($parent)) { [void](New-Item -ItemType Directory -Path $parent -Force) }
+    [System.IO.File]::WriteAllText($ReportPath, ($report | ConvertTo-Json -Depth 5), $Utf8NoBom)
+    Write-Output ("namespace check report: {0}" -f $ReportPath)
 }
 
 exit $exitCode

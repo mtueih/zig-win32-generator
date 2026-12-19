@@ -41,6 +41,13 @@ pub const Db = struct {
     arena: std.mem.Allocator,
     bundle: *const ir.Bundle,
     attrs: ir.AttrMap,
+    /// Pointer width of the bindings' target, not of the generator host.
+    /// The emitter supplies this for every supported architecture variant.
+    pointer_bytes: u32 = @sizeOf(usize),
+    /// Architectures the current layout prediction covers. A type name can map
+    /// to several rows when the metadata declares architecture-specific
+    /// variants; the prediction uses the mask to pick the matching one.
+    arch_mask: u8 = ARCH_ALL,
     arch: []u8,
     kind: []Kind,
     full: [][]const u8,
@@ -58,6 +65,7 @@ pub const Db = struct {
     const_map: std.AutoHashMapUnmanaged(u64, u32) = .{},
     impl_map: std.AutoHashMapUnmanaged(u32, u32) = .{},
     iface_base: std.AutoHashMapUnmanaged(u32, md.Name) = .{},
+    iface_impls: std.AutoHashMapUnmanaged(u32, std.ArrayListUnmanaged(md.Name)) = .{},
     pack_map: std.AutoHashMapUnmanaged(u32, u32) = .{},
     field_offsets: std.AutoHashMapUnmanaged(u32, u32) = .{},
     diag: std.ArrayList(u8) = .empty,
@@ -140,26 +148,37 @@ pub const Db = struct {
             if (c.kind != .Constant) continue;
             const parent = c.handle("parent");
             const pglobal = bundle.globalHandle(parent) orelse continue;
-            const gid = bundle.global(@intFromEnum(ir.Table.Constant), c.assembly, c.rid);
+            const gid = bundle.global(@backingInt(ir.Table.Constant), c.assembly, c.rid);
             try db.const_map.put(arena, md.parentKey(parent.table, pglobal), gid);
         }
 
-        // InterfaceImpl: class -> first interface name.
+        // Preserve every InterfaceImpl row. A single inheritance edge can be
+        // projected; multiple edges need an explicit inheritance policy.
         for (bundle.records) |*ii| {
             if (ii.kind != .InterfaceImpl) continue;
             const cls = bundle.globalHandle(ii.handle("parentType")) orelse continue;
-            if (db.iface_base.contains(cls)) continue;
             const iname = bundle.nameOfHandle(ii.handle("interface"));
-            if (iname.name.len > 0) try db.iface_base.put(arena, cls, iname);
+            if (iname.name.len == 0) continue;
+            const gop = try db.iface_impls.getOrPut(arena, cls);
+            if (!gop.found_existing) gop.value_ptr.* = .empty;
+            var duplicate = false;
+            for (gop.value_ptr.items) |existing| {
+                if (md.Name.eql(existing, iname)) {
+                    duplicate = true;
+                    break;
+                }
+            }
+            if (!duplicate) try gop.value_ptr.append(arena, iname);
+            if (!db.iface_base.contains(cls)) try db.iface_base.put(arena, cls, iname);
         }
 
         // ImplMap: global MethodDef row -> global ImplMap row.
         for (bundle.records) |*im| {
             if (im.kind != .ImplMap) continue;
             const member = im.handle("memberForwarded");
-            if (member.table != @intFromEnum(ir.Table.MethodDef)) continue;
+            if (member.table != @backingInt(ir.Table.MethodDef)) continue;
             const g_member = bundle.globalHandle(member) orelse continue;
-            const gid = bundle.global(@intFromEnum(ir.Table.ImplMap), im.assembly, im.rid);
+            const gid = bundle.global(@backingInt(ir.Table.ImplMap), im.assembly, im.rid);
             try db.impl_map.put(arena, g_member, gid);
         }
 
@@ -189,6 +208,14 @@ pub const Db = struct {
         for (0..n) |i_u| {
             const i: u32 = @intCast(i_u);
             db.kind[i] = db.classify(i);
+            if (db.kind[i] == .com) {
+                if (db.iface_impls.get(i)) |bases| {
+                    if (bases.items.len > 1) {
+                        db.failures += 1;
+                        db.diag.print(arena, "error: COM type {s} has {d} distinct InterfaceImpl bases; only a single inheritance edge is supported\n", .{ db.full[i], bases.items.len }) catch {};
+                    }
+                }
+            }
         }
         for (0..n) |i| db.assignEmitName(@intCast(i));
 
@@ -230,13 +257,13 @@ pub const Db = struct {
             if (!std.mem.eql(u8, td.str("name"), "Architecture")) continue;
             const ns = td.str("namespace");
             if (!std.mem.endsWith(u8, ns, "Foundation.Metadata")) continue;
-            const fr = self.fieldsOf(self.bundle.global(@intFromEnum(ir.Table.TypeDef), td.assembly, td.rid));
+            const fr = self.fieldsOf(self.bundle.global(@backingInt(ir.Table.TypeDef), td.assembly, td.rid));
             var fi = fr.start;
             while (fi < fr.limit) : (fi += 1) {
                 const f = self.bundle.row(.Field, fi);
                 if ((f.uint("attributes") & FIELD_ATTRIBUTE_LITERAL) == 0) continue;
                 const fname = f.str("name");
-                const const_idx = self.const_map.get(md.parentKey(@intFromEnum(ir.Table.Field), fi)) orelse continue;
+                const const_idx = self.const_map.get(md.parentKey(@backingInt(ir.Table.Field), fi)) orelse continue;
                 const c = self.bundle.row(.Constant, const_idx);
                 const value = md.constUnsigned(c.valueNode("value"));
                 const bits: u64 = if (std.mem.eql(u8, fname, "X86"))
@@ -257,7 +284,7 @@ pub const Db = struct {
 
     fn archFromAttrs(self: *Db, td: u32) u8 {
         var result: u8 = ARCH_ALL;
-        if (self.attrs.find(@intFromEnum(ir.Table.TypeDef), td, "SupportedArchitecture")) |a| {
+        if (self.attrs.find(@backingInt(ir.Table.TypeDef), td, "SupportedArchitecture")) |a| {
             if (a.fixed.len > 0) {
                 const bits: u8 = @intCast(a.fixed[0].asUint() & 7);
                 if (bits != 0) result = bits;
@@ -278,12 +305,12 @@ pub const Db = struct {
         if (ext.is("System", "Enum")) return .enum_;
         if (ext.is("System", "MulticastDelegate")) return .delegate;
         if (ext.is("System", "ValueType")) {
-            const is_typedef = self.attrs.has(@intFromEnum(ir.Table.TypeDef), td, "NativeTypedef") or
-                self.attrs.has(@intFromEnum(ir.Table.TypeDef), td, "MetadataTypedef");
+            const is_typedef = self.attrs.has(@backingInt(ir.Table.TypeDef), td, "NativeTypedef") or
+                self.attrs.has(@backingInt(ir.Table.TypeDef), td, "MetadataTypedef");
             if (!is_typedef) return .record;
             if (overrides.redirect(ns, name) != null) return .skip;
-            if (self.attrs.has(@intFromEnum(ir.Table.TypeDef), td, "RAIIFree") or
-                self.attrs.has(@intFromEnum(ir.Table.TypeDef), td, "InvalidHandleValue")) return .handle;
+            if (self.attrs.has(@backingInt(ir.Table.TypeDef), td, "RAIIFree") or
+                self.attrs.has(@backingInt(ir.Table.TypeDef), td, "InvalidHandleValue")) return .handle;
             const fr = self.fieldsOf(td);
             var inst: u32 = 0;
             var ptr_void = false;
@@ -301,7 +328,7 @@ pub const Db = struct {
     }
 
     fn archOfMethodAttr(self: *Db, mi: u32) u8 {
-        if (self.attrs.find(@intFromEnum(ir.Table.MethodDef), mi, "SupportedArchitecture")) |a| {
+        if (self.attrs.find(@backingInt(ir.Table.MethodDef), mi, "SupportedArchitecture")) |a| {
             if (a.fixed.len > 0) {
                 const bits: u8 = @intCast(a.fixed[0].asUint() & 7);
                 if (bits != 0) return bits;
@@ -338,6 +365,7 @@ pub const Db = struct {
             },
             .genericTypeParam, .genericMethodParam => ARCH_ALL,
             .serializedType => ARCH_ALL,
+            .systemType => ARCH_ALL,
             .functionPointer => |m| blk: {
                 var mask = self.maskOfType(m.return_type);
                 for (m.parameter_types) |p| mask &= self.maskOfType(p);
@@ -442,9 +470,16 @@ pub const Db = struct {
         const cands = self.lookup(ns, name);
         if (cands.len == 0) return false;
         return switch (self.kind[cands[0]]) {
-            .handle, .delegate => true,
+            .handle, .delegate, .com => true,
             else => false,
         };
+    }
+
+    /// COM declarations are pointer-sized extern unions, unlike handle/delegate
+    /// aliases whose declaration already spells a pointer.
+    pub fn isCom(self: *const Db, ns: []const u8, name: []const u8) bool {
+        const cands = self.lookup(ns, name);
+        return cands.len != 0 and self.kind[cands[0]] == .com;
     }
 
     fn buildNamespaces(self: *Db) !void {

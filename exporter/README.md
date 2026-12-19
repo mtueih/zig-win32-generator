@@ -43,11 +43,12 @@ standard reversed low 8 bytes of SHA-256/SHA-1 (SHA-1 per ECMA).
 ## Output
 
 `<ir-dir>/manifest.json` and `<ir-dir>/records.jsonl` (UTF-8, LF, no indentation in records).
-There is **no schemaVersion/formatVersion**; compatibility is same-commit.
+Current output is **schema/format version 2**. Legacy unversioned IR (v1) is accepted by the
+generator with strict shape checks, but new exports always write v2.
 
 `manifest.json` fields:
 
-- `format`: `"winmd-ir"`; `recordsFile`: `"records.jsonl"`.
+- `format`: `"winmd-ir"`; `schemaVersion`: `2`; `formatVersion`: `2`; `recordsFile`: `"records.jsonl"`.
 - `assemblies[]`: `index`, `identityKey`, `name`, `version`, `culture`, `publicKeyToken`,
   `publicKeyHex`, `flags`, `hashAlgorithm`, `path`, `fileSize`, `sha256`,
   `module` (`name`, `generation`, `mvid`, `generationId`, `baseGenerationId`),
@@ -75,12 +76,14 @@ flags and attributes are literal values; flags are always raw numeric enum value
   `CustomAttribute.DecodeValue` passes `rawTypeKind = 0` for enum types decoded from constructor
   signatures; that value is preserved verbatim (observed in real win32metadata).
 - `{"kind":"modified","required":<bool>,"modifier":<TypeNode>,"unmodified":<TypeNode>}`
+  (v2 emits a full named TypeNode for `modifier`; v1 used a bare handle).
 - `{"kind":"pointer"|"byref"|"szarray"|"pinned","element":<TypeNode>}`
 - `{"kind":"array","element":<TypeNode>,"rank":<int>,"sizes":[...],"lowerBounds":[...]}`
 - `{"kind":"genericInst","generic":<TypeNode>,"arguments":[...]}`
 - `{"kind":"genericTypeParam"|"genericMethodParam","index":<int>}`
 - `{"kind":"functionPointer","signature":<MethodSig>}`
 - `{"kind":"serializedType","name":...}` — only in custom-attribute named-argument enum types.
+- `{"kind":"systemType"}` — `System.Type` in custom-attribute signatures (no payload).
 
 TypeSpec signature bodies reference other TypeSpecs by handle and are never inlined, so recursive
 or cyclic metadata cannot recurse in the exporter. ECMA signatures do not permit TypeSpec handles
@@ -122,10 +125,12 @@ for ordinary tagged-object arguments SRM returns the concrete type/value, which 
 records as that primitive value (no declared-object marker survives decoding).
 Each CustomAttribute record also has `parent`, `constructor`, `blobOffset`, `blobLength`,
 `blobSha256`. Any decode error is a contextual exception including constructor token and blob
-offset — never skipped. Enum underlying widths are resolved within the input winmds first; for
-BCL enums referenced through `netstandard`/`System.Runtime` AssemblyRefs (not part of the input
-set), the pinned .NET runtime's BCL enum definition supplies only the underlying primitive width.
-No references are rewritten or merged in the IR.
+offset — never skipped. Enum underlying widths are resolved only from the input winmds. For
+serialized reflection names, assembly-qualified identities must match an input assembly exactly;
+legacy unqualified names are accepted only for a unique input TypeDef. External BCL enums are
+resolved from a closed, audited whitelist matched by exact AssemblyRef identity; no runtime
+assembly loading or `AppDomain` scanning is performed. No references are rewritten or merged in
+the IR.
 
 ## Coverage matrix
 

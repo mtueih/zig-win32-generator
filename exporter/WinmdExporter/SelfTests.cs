@@ -69,7 +69,8 @@ internal static class SelfTests
 
         // Manifest shape, deterministic assembly order and exact per-table row accounting.
         Eq("winmd-ir", Str(ir.Manifest, "format"), "manifest format");
-        Check(!TryProp(ir.Manifest, "formatVersion", out _), "manifest must not carry a schemaVersion/formatVersion");
+        Eq(2, ir.Manifest.GetProperty("schemaVersion").GetInt32(), "manifest schemaVersion");
+        Eq(2, ir.Manifest.GetProperty("formatVersion").GetInt32(), "manifest formatVersion");
         Eq("records.jsonl", Str(ir.Manifest, "recordsFile"), "recordsFile");
         JsonElement assemblies = ir.Manifest.GetProperty("assemblies");
         Eq(4, assemblies.GetArrayLength(), "assembly count");
@@ -120,7 +121,7 @@ internal static class SelfTests
         JsonElement myClass = ByName(ir, 0, "TypeDef", "MyClass");
         Eq("Test.Ns", Str(myClass, "namespace"), "MyClass namespace");
         Eq(8, myClass.GetProperty("fieldRange").GetProperty("start").GetInt32(), "MyClass fieldRange start");
-        Eq(49, myClass.GetProperty("fieldRange").GetProperty("count").GetInt32(), "MyClass fieldRange count");
+        Eq(53, myClass.GetProperty("fieldRange").GetProperty("count").GetInt32(), "MyClass fieldRange count");
         Eq(3, myClass.GetProperty("methodRange").GetProperty("start").GetInt32(), "MyClass methodRange start");
         Eq(24, myClass.GetProperty("methodRange").GetProperty("count").GetInt32(), "MyClass methodRange count");
         JsonElement empty = ByName(ir, 0, "TypeDef", "EmptyType");
@@ -150,6 +151,20 @@ internal static class SelfTests
         Eq(true, fMod.GetProperty("required").GetBoolean(), "required custom modifier");
         Eq("modified", Str(fMod.GetProperty("unmodified"), "kind"), "nested custom modifier");
         Eq(false, fMod.GetProperty("unmodified").GetProperty("required").GetBoolean(), "optional custom modifier");
+        JsonElement outerModifier = fMod.GetProperty("modifier");
+        Eq("typedef", Str(outerModifier, "kind"), "modifier retains named TypeNode kind");
+        Eq(2, outerModifier.GetProperty("handle").GetProperty("table").GetInt32(), "modifier handle table identity");
+        Eq(TestFixtures.TD_ModReq, outerModifier.GetProperty("handle").GetProperty("rid").GetInt32(), "modifier handle RID identity");
+        Eq(0, outerModifier.GetProperty("rawTypeKind").GetInt32(), "modifier raw type kind preserved");
+        JsonElement constDef = ByName(ir, 0, "Field", "f_const_typedef").GetProperty("signature").GetProperty("modifier");
+        Eq("typedef", Str(constDef, "kind"), "const TypeDef modifier identity kind");
+        Eq(TestFixtures.TD_IsConst, constDef.GetProperty("handle").GetProperty("rid").GetInt32(), "const TypeDef modifier RID");
+        JsonElement constRef = ByName(ir, 0, "Field", "f_const_typeref").GetProperty("signature").GetProperty("modifier");
+        Eq("typeref", Str(constRef, "kind"), "const TypeRef modifier identity kind");
+        Eq(TestFixtures.TR_IsConst, constRef.GetProperty("handle").GetProperty("rid").GetInt32(), "const TypeRef modifier RID");
+        Eq(TestFixtures.TR_WrongIsConst, ByName(ir, 0, "Field", "f_wrong_isconst").GetProperty("signature").GetProperty("modifier").GetProperty("handle").GetProperty("rid").GetInt32(), "same simple name in wrong namespace remains distinct");
+        JsonElement systemTypeCa = One(ir, 0, "CustomAttribute", r => r.GetProperty("constructor").GetProperty("rid").GetInt32() == 34);
+        Eq("systemType", Str(systemTypeCa.GetProperty("value").GetProperty("fixedArguments")[0].GetProperty("type"), "kind"), "System.Type slot has explicit systemType node");
         JsonElement fFnPtr = ByName(ir, 0, "Field", "f_fnptr").GetProperty("signature");
         Eq("functionPointer", Str(fFnPtr, "kind"), "function pointer field");
         Eq("C", Str(fFnPtr.GetProperty("signature"), "callingConventionName"), "function pointer calling convention");
@@ -320,9 +335,15 @@ internal static class SelfTests
         string badCa = Path.Combine(root, "Test.BadCa.winmd");
         string badSpec = Path.Combine(root, "Test.BadSpec.winmd");
         string badEnc = Path.Combine(root, "Test.Enc.winmd");
+        string missingEnum = Path.Combine(root, "Test.MissingEnum.winmd");
+        string wrongBeta = Path.Combine(root, "WrongBeta.winmd");
+        string ambiguousEnum = Path.Combine(root, "Test.AmbiguousEnum.winmd");
         TestFixtures.BuildBadCa(badCa);
         TestFixtures.BuildBadTypeSpec(badSpec);
         TestFixtures.BuildEncLog(badEnc);
+        TestFixtures.BuildExternalEnumConsumer(missingEnum);
+        TestFixtures.BuildBeta(wrongBeta, assemblyName: "Test.Beta", version: new Version(9, 9, 9, 9));
+        TestFixtures.BuildExternalEnumConsumer(ambiguousEnum, assemblyName: "Test.AmbiguousEnum");
         foreach (var (label, file, expected) in new[]
         {
             ("bad CA", badCa, "table=CustomAttribute(12)"),
@@ -343,6 +364,46 @@ internal static class SelfTests
                 Check(err.Contains("not exposed"), "unexposed table error is explicit");
             }
         }
+
+        foreach (var (label, files, expected) in new[]
+        {
+            ("missing external enum identity", new[] { missingEnum }, "is not among the input assemblies"),
+            ("mismatched external enum assembly identity", new[] { missingEnum, wrongBeta }, "is not among the input assemblies"),
+        })
+        {
+            string mf = TestFixtures.WriteManifest(root, label.Replace(' ', '-') + ".json", files.Select(Path.GetFileName).ToArray()!);
+            (code, err) = RunCli("--manifest", mf, "--out", outDir);
+            Eq(1, code, $"{label} exit code");
+            Check(err.Contains(expected), $"{label}: {err}");
+            Check(!File.Exists(Path.Combine(outDir, "manifest.json")), $"{label} removes incomplete manifest");
+        }
+
+        string unknownSerialized = Path.Combine(root, "Test.UnknownSerialized.winmd");
+        TestFixtures.BuildSerializedEnumConsumer(unknownSerialized, "Missing.External.Enum, Missing.External");
+        string unknownMf = TestFixtures.WriteManifest(root, "unknown-serialized.json", Path.GetFileName(unknownSerialized));
+        (code, err) = RunCli("--manifest", unknownMf, "--out", outDir);
+        Eq(1, code, "missing serialized enum identity exit code");
+        Check(err.Contains("cannot resolve") && err.Contains("Missing.External"), "missing serialized enum has an explicit identity diagnostic: " + err);
+
+        // Two input assemblies define the same unqualified enum type name; an
+        // unqualified serialized identity must fail instead of choosing one.
+        string ambiguousSerialized = Path.Combine(root, "Test.AmbiguousSerialized.winmd");
+        TestFixtures.BuildSerializedEnumConsumer(ambiguousSerialized, "Test.Beta.ExternalEnum");
+        string otherBeta = Path.Combine(root, "OtherBeta.winmd");
+        TestFixtures.BuildBeta(otherBeta, assemblyName: "Test.OtherBeta");
+        string ambiguousMf = TestFixtures.WriteManifest(root, "ambiguous-serialized.json",
+            Path.GetFileName(ambiguousSerialized), Path.GetFileName(wrongBeta), Path.GetFileName(otherBeta));
+        (code, err) = RunCli("--manifest", ambiguousMf, "--out", outDir);
+        Eq(1, code, "ambiguous unqualified enum exit code");
+        Check(err.Contains("ambiguous"), "ambiguous unqualified enum has an explicit diagnostic: " + err);
+
+        // An assembly-qualified identity still resolves unambiguously with the same inputs.
+        string qualifiedSerialized = Path.Combine(root, "Test.QualifiedSerialized.winmd");
+        TestFixtures.BuildSerializedEnumConsumer(qualifiedSerialized, "Test.Beta.ExternalEnum, Test.Beta");
+        string qualifiedMf = TestFixtures.WriteManifest(root, "qualified-serialized.json",
+            Path.GetFileName(qualifiedSerialized), Path.GetFileName(wrongBeta));
+        (code, err) = RunCli("--manifest", qualifiedMf, "--out", outDir);
+        Eq(0, code, "assembly-qualified enum resolves unambiguously: " + err);
 
         (code, _) = RunCli("--unknown");
         Eq(2, code, "unknown argument exit code");

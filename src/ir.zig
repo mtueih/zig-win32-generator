@@ -254,7 +254,7 @@ pub const ArrayInfo = struct {
 
 pub const Modified = struct {
     required: bool,
-    modifier: Handle,
+    modifier: *Type,
     unmodified: *Type,
 };
 
@@ -292,6 +292,7 @@ pub const TypeTag = enum {
     genericMethodParam,
     functionPointer,
     serializedType,
+    systemType,
 };
 
 pub const Type = union(TypeTag) {
@@ -310,6 +311,9 @@ pub const Type = union(TypeTag) {
     genericMethodParam: u32,
     functionPointer: MethodSig,
     serializedType: []const u8,
+    /// A custom-attribute System.Type slot. Its value is a separate `type` CAValue;
+    /// this node describes the slot, not a metadata TypeDef/TypeRef identity.
+    systemType,
 };
 
 pub fn prim(p: Prim) Type {
@@ -342,12 +346,16 @@ pub fn unwrapConst(t: *const Type) struct { inner: *const Type, const_: bool } {
     var p = t;
     var found = false;
     while (p.* == .modified) {
-        // The exporter names IsConst modifiers in `modifier`; a const modifier is
-        // represented by the named TypeRef/TypeDef whose simple name is IsConst.
-        if (p.modified.modifier.rid != 0) found = true;
+        const named = namedOf(p.modified.modifier) orelse break;
+        if (isConstModifierHandle(named.handle)) found = true;
         p = p.modified.unmodified;
     }
     return .{ .inner = p, .const_ = found };
+}
+
+fn isConstModifierHandle(h: Handle) bool {
+    const bundle = loaded_bundle orelse return false;
+    return bundle.isConstModifier(h);
 }
 
 // ---------------------------------------------------------------------------
@@ -629,12 +637,13 @@ pub const Assembly = struct {
 
 const Manifest = struct {
     format_version: u32,
+    schema_version: u32,
     records_file: []const u8,
     assemblies: []Assembly,
     total_records: u32,
 };
 
-const manifest_root_keys = [_][]const u8{ "format", "recordsFile", "assemblies", "totals", "ignoredTables" };
+const manifest_root_keys = [_][]const u8{ "format", "schemaVersion", "formatVersion", "recordsFile", "assemblies", "totals", "ignoredTables" };
 const manifest_assembly_keys = [_][]const u8{
     "index", "identityKey", "name", "version", "culture", "publicKeyToken",
     "publicKeyHex", "flags", "hashAlgorithm", "path", "fileSize", "sha256",
@@ -653,9 +662,17 @@ fn parseManifest(arena: std.mem.Allocator, bytes: []const u8) LoadError!Manifest
     checkKeys(root, &manifest_root_keys, "manifest") catch |err| return err;
     requireKeys(root, &.{ "recordsFile", "assemblies", "totals" }, "manifest") catch |err| return err;
 
-    if (root.get("format")) |format_v| {
-        const format = str(&format_v, "manifest.format") catch |err| return err;
-        if (!std.mem.eql(u8, format, "winmd-ir")) return fail("manifest.format must be 'winmd-ir'", .{});
+    const format = str(try field(root, "format", "manifest"), "manifest.format") catch |err| return err;
+    if (!std.mem.eql(u8, format, "winmd-ir")) return fail("manifest.format must be 'winmd-ir'", .{});
+    const has_schema = root.contains("schemaVersion");
+    const has_format = root.contains("formatVersion");
+    if (has_schema != has_format) return fail("schemaVersion and formatVersion must be present together", .{});
+    var version: u32 = 1;
+    if (has_schema) {
+        version = u32Field(root, "schemaVersion", "manifest.schemaVersion") catch |err| return err;
+        const format_version = u32Field(root, "formatVersion", "manifest.formatVersion") catch |err| return err;
+        if (version != format_version) return fail("schemaVersion {d} does not match formatVersion {d}", .{ version, format_version });
+        if (version != 2) return fail("unsupported IR schema/format version {d}; supported versions are legacy 1 (unversioned) and 2", .{version});
     }
     const records_file = str(try field(root, "recordsFile", "manifest"), "manifest.recordsFile") catch |err| return err;
     if (records_file.len == 0) return fail("manifest.recordsFile is empty", .{});
@@ -703,6 +720,7 @@ fn parseManifest(arena: std.mem.Allocator, bytes: []const u8) LoadError!Manifest
         if (mo.get("name")) |v| a.module_name = str(&v, where) catch |err| return err;
         if (mo.get("generation")) |v| {
             const gen = readU64(&v, where) catch |err| return err;
+            if (gen > std.math.maxInt(u16)) return failAt(where, "module generation exceeds u16", .{});
             a.module_generation = @intCast(gen);
         }
         if (mo.get("mvid")) |v| a.module_mvid = str(&v, where) catch |err| return err;
@@ -760,7 +778,7 @@ fn parseManifest(arena: std.mem.Allocator, bytes: []const u8) LoadError!Manifest
     }
     if (totals_sum != total_records) return fail("manifest totals.records does not match byTable", .{});
 
-    return .{ .format_version = 1, .records_file = records_file, .assemblies = assemblies, .total_records = total_records };
+    return .{ .format_version = version, .schema_version = version, .records_file = records_file, .assemblies = assemblies, .total_records = total_records };
 }
 
 // ---------------------------------------------------------------------------
@@ -952,7 +970,10 @@ const LoadCtx = struct {
     declared: [][max_table]u32,
     records: std.ArrayListUnmanaged(Record) = .empty,
     seen: std.AutoHashMapUnmanaged(u64, void) = .{},
+    format_version: u32,
 };
+
+var loaded_bundle: ?*const Bundle = null;
 
 fn validateHandle(v: *const Value, where: []const u8, assembly: u32, ctx: *const LoadCtx) LoadError!void {
     switch (v.*) {
@@ -1023,7 +1044,7 @@ fn validateRecordKind(kind: Kind, o: *const ObjectMap, where: []const u8, assemb
             std.mem.eql(u8, key, "type") or std.mem.eql(u8, key, "method") or
             std.mem.eql(u8, key, "methodBody") or std.mem.eql(u8, key, "methodDeclaration") or
             std.mem.eql(u8, key, "association") or std.mem.eql(u8, key, "declaringType") or
-            std.mem.eql(u8, key, "generic") or std.mem.eql(u8, key, "modifier");
+            std.mem.eql(u8, key, "generic");
         if (is_handle) {
             validateHandle(v, kw, assembly, ctx) catch |err| return err;
             continue;
@@ -1173,12 +1194,32 @@ fn typeKeys(tag: TypeTag) []const []const u8 {
         .genericTypeParam, .genericMethodParam => &.{ "kind", "index" },
         .functionPointer => &.{ "kind", "signature" },
         .serializedType => &.{ "kind", "name" },
+        .systemType => &.{"kind"},
     };
 }
 
 fn typeTagFromName(name: []const u8) ?TypeTag {
     inline for (std.meta.tags(TypeTag)) |t| if (std.mem.eql(u8, name, @tagName(t))) return t;
     return null;
+}
+
+fn parseModifier(v: *const Value, where: []const u8, assembly: u32, ctx: *const LoadCtx, depth: u32) LoadError!*Type {
+    if (ctx.format_version == 1) {
+        try validateHandle(v, where, assembly, ctx);
+        const h = parseHandleUnchecked(v, assembly);
+        const out = ctx.arena.create(Type) catch return error.InvalidIr;
+        const named: Named = .{ .handle = h, .raw_type_kind = "0" };
+        out.* = switch (h.table) {
+            @intFromEnum(Table.TypeDef) => .{ .typedef = named },
+            @intFromEnum(Table.TypeRef) => .{ .typeref = named },
+            else => return failAt(where, "legacy modifier handle table {d} is not TypeDef or TypeRef", .{h.table}),
+        };
+        return out;
+    }
+    const node = try parseType(v, where, assembly, ctx, depth);
+    const named = namedOf(node) orelse return failAt(where, "v2 modifier must be a typedef or typeref named node", .{});
+    if (named.handle.table == @intFromEnum(Table.TypeSpec)) return failAt(where, "modifier cannot name a TypeSpec", .{});
+    return node;
 }
 
 fn parseType(v: *const Value, where: []const u8, assembly: u32, ctx: *const LoadCtx, depth: u32) LoadError!*Type {
@@ -1222,9 +1263,9 @@ fn parseType(v: *const Value, where: []const u8, assembly: u32, ctx: *const Load
         .modified => {
             const required = boolField(o, "required", where) catch |err| return err;
             const mv = field(o, "modifier", where) catch |err| return err;
-            validateHandle(mv, where, assembly, ctx) catch |err| return err;
+            const modifier = parseModifier(mv, where, assembly, ctx, depth + 1) catch |err| return err;
             const child = parseType(try field(o, "unmodified", where), where, assembly, ctx, depth + 1) catch |err| return err;
-            out.* = .{ .modified = .{ .required = required, .modifier = parseHandleUnchecked(mv, assembly), .unmodified = child } };
+            out.* = .{ .modified = .{ .required = required, .modifier = modifier, .unmodified = child } };
         },
         .pointer, .byref, .szarray, .pinned => {
             const child = parseType(try field(o, "element", where), where, assembly, ctx, depth + 1) catch |err| return err;
@@ -1242,7 +1283,13 @@ fn parseType(v: *const Value, where: []const u8, assembly: u32, ctx: *const Load
             const sizes_v = asArray(try field(o, "sizes", where), where) catch |err| return err;
             const lowers_v = asArray(try field(o, "lowerBounds", where), where) catch |err| return err;
             const sizes = ctx.arena.alloc(u32, sizes_v.len) catch return error.InvalidIr;
-            for (sizes_v, 0..) |*sv, i| sizes[i] = @intCast(readU64(sv, where) catch |err| return err);
+            if (rank == 0 or rank > 32) return failAt(where, "array rank {d} outside 1..32", .{rank});
+            if (sizes_v.len > rank or lowers_v.len > rank) return failAt(where, "array sizes/lowerBounds exceed rank {d}", .{rank});
+            for (sizes_v, 0..) |*sv, i| {
+                const size = readU64(sv, where) catch |err| return err;
+                if (size > std.math.maxInt(u32)) return failAt(where, "array size exceeds u32", .{});
+                sizes[i] = @intCast(size);
+            }
             const lowers = ctx.arena.alloc(i64, lowers_v.len) catch return error.InvalidIr;
             for (lowers_v, 0..) |*lv, i| lowers[i] = readI64(lv, where) catch |err| return err;
             out.* = .{ .array = .{ .element = child, .rank = @intCast(rank), .sizes = sizes, .lower_bounds = lowers } };
@@ -1265,7 +1312,23 @@ fn parseType(v: *const Value, where: []const u8, assembly: u32, ctx: *const Load
         .serializedType => {
             out.* = .{ .serializedType = str(try field(o, "name", where), where) catch |err| return err };
         },
+        .systemType => out.* = .systemType,
     }
+    return out;
+}
+
+fn parseModifierUnchecked(v: *const Value, assembly: u32) *Type {
+    const arena = global_arena orelse unreachable;
+    const version = loaded_bundle.?.manifest.format_version;
+    if (version == 2) return parseTypeUnchecked(v, assembly);
+    const h = parseHandleUnchecked(v, assembly);
+    const out = arena.create(Type) catch unreachable;
+    const named: Named = .{ .handle = h, .raw_type_kind = "0" };
+    out.* = switch (h.table) {
+        @intFromEnum(Table.TypeDef) => .{ .typedef = named },
+        @intFromEnum(Table.TypeRef) => .{ .typeref = named },
+        else => unreachable,
+    };
     return out;
 }
 
@@ -1274,7 +1337,7 @@ fn parseTypeUnchecked(v: *const Value, assembly: u32) *Type {
     const o = &v.object;
     const tag = typeTagFromName(o.get("kind").?.string) orelse unreachable;
     const out = arena.create(Type) catch unreachable;
-    const dummy_ctx = LoadCtx{ .arena = arena, .manifest = undefined, .counts = &.{}, .declared = &.{} };
+    const dummy_ctx = LoadCtx{ .arena = arena, .manifest = undefined, .counts = &.{}, .declared = &.{}, .format_version = loaded_bundle.?.manifest.format_version };
     switch (tag) {
         .primitive => out.* = .{ .primitive = .{ .code = @intCast(o.get("code").?.integer), .name = o.get("name").?.string } },
         .typedef, .typeref, .typespec => {
@@ -1291,7 +1354,7 @@ fn parseTypeUnchecked(v: *const Value, assembly: u32) *Type {
         },
         .modified => out.* = .{ .modified = .{
             .required = o.get("required").?.bool,
-            .modifier = parseHandleUnchecked(o.getPtr("modifier").?, assembly),
+            .modifier = parseModifierUnchecked(o.getPtr("modifier").?, assembly),
             .unmodified = parseTypeUnchecked(o.getPtr("unmodified").?, assembly),
         } },
         .pointer => out.* = .{ .pointer = parseTypeUnchecked(o.getPtr("element").?, assembly) },
@@ -1322,6 +1385,7 @@ fn parseTypeUnchecked(v: *const Value, assembly: u32) *Type {
         .genericMethodParam => out.* = .{ .genericMethodParam = @intCast(o.get("index").?.integer) },
         .functionPointer => out.* = .{ .functionPointer = parseMethodSigUnchecked(o.getPtr("signature").?, assembly) },
         .serializedType => out.* = .{ .serializedType = o.get("name").?.string },
+        .systemType => out.* = .systemType,
     }
     _ = &dummy_ctx;
     return out;
@@ -1482,7 +1546,7 @@ fn parseValueUnchecked(v: *const Value) *ValueNode {
     const tag = valueTagFromName(o.get("kind").?.string) orelse unreachable;
     const out = arena.create(ValueNode) catch unreachable;
     out.* = .{ .tag = tag };
-    const dummy = LoadCtx{ .arena = arena, .manifest = undefined, .counts = &.{}, .declared = &.{} };
+    const dummy = LoadCtx{ .arena = arena, .manifest = undefined, .counts = &.{}, .declared = &.{}, .format_version = loaded_bundle.?.manifest.format_version };
     switch (tag) {
         .boolean => out.boolean = o.get("value").?.bool,
         .char => out.char_code = @intCast(o.get("code").?.integer),
@@ -1566,7 +1630,7 @@ pub const Bundle = struct {
         const bytes = std.Io.Dir.cwd().readFileAlloc(io, records_path, arena, .unlimited) catch |err| {
             return fail("cannot read '{s}': {s}", .{ records_path, @errorName(err) });
         };
-        var ctx = LoadCtx{ .arena = arena, .manifest = &manifest, .counts = counts, .declared = declared };
+        var ctx = LoadCtx{ .arena = arena, .manifest = &manifest, .counts = counts, .declared = declared, .format_version = manifest.format_version };
         var lines = std.mem.splitScalar(u8, bytes, '\n');
         var line_no: u32 = 0;
         var last_key: u64 = std.math.maxInt(u64);
@@ -1637,6 +1701,9 @@ pub const Bundle = struct {
             for (table_rows) |slot| if (slot == null) return fail("IR row table has an unpopulated global id", .{});
         }
         try bundle.buildMethodOwners();
+        const stable_bundle = arena.create(Bundle) catch return error.InvalidIr;
+        stable_bundle.* = bundle;
+        loaded_bundle = stable_bundle;
         return bundle;
     }
 
@@ -1752,8 +1819,16 @@ pub const Bundle = struct {
             .genericInst => self.nameOfType(t.genericInst.generic),
             .modified => self.nameOfType(t.modified.unmodified),
             .pinned => self.nameOfType(t.pinned),
+            .systemType => .{ .ns = "System", .name = "Type" },
             else => .{},
         };
+    }
+
+pub fn isConstModifier(self: *const Bundle, h: Handle) bool {
+        if (h.table != @intFromEnum(Table.TypeDef) and h.table != @intFromEnum(Table.TypeRef)) return false;
+        if (h.assembly >= self.source_to_bundle.len) return false;
+        const n = self.nameOfHandle(h);
+        return n.is("System.Runtime.CompilerServices", "IsConst");
     }
 
     pub fn buildAttrs(self: *const Bundle) LoadError!AttrMap {
@@ -1864,4 +1939,220 @@ fn primIsSigned(p: ?Prim) bool {
         .i1, .i2, .i4, .i8, .intptr => true,
         else => false,
     };
+}
+
+test "modified types retain named identity and only compiler const modifiers unwrap as const" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const modifier_type = try arena.create(Type);
+    modifier_type.* = .{ .typeref = .{
+        .handle = .{ .table = @intFromEnum(Table.TypeRef), .rid = 7, .assembly = 3 },
+        .raw_type_kind = "18",
+    } };
+    const inner = try arena.create(Type);
+    inner.* = prim(.i4);
+    const manifest = try arena.create(Manifest);
+    manifest.* = .{ .format_version = 2, .schema_version = 2, .records_file = "records.jsonl", .assemblies = &.{}, .total_records = 0 };
+    const rows = try arena.create([max_table][]?*const Record);
+    for (rows) |*row| row.* = &.{};
+    const type_ref_obj = try arena.create(ObjectMap);
+    type_ref_obj.* = .{};
+    try type_ref_obj.put(arena, "namespace", .{ .string = "System.Runtime.CompilerServices" });
+    try type_ref_obj.put(arena, "name", .{ .string = "IsConst" });
+    try type_ref_obj.put(arena, "resolutionScope", .null);
+    const type_ref_record = try arena.create(Record);
+    type_ref_record.* = .{ .kind = .TypeRef, .table = 1, .assembly = 3, .rid = 7, .obj = type_ref_obj, .where = "test TypeRef" };
+    const type_ref_rows = try arena.alloc(?*const Record, 7);
+    @memset(type_ref_rows, null);
+    type_ref_rows[6] = type_ref_record;
+    rows[1] = type_ref_rows;
+    const bundle = try arena.create(Bundle);
+    const source_to_bundle = try arena.alloc(u32, 4);
+    source_to_bundle[3] = 0;
+    const bases = try arena.alloc([]u32, 1);
+    bases[0] = try arena.alloc(u32, max_table);
+    @memset(bases[0], 0);
+    bundle.* = .{
+        .arena = arena, .manifest = manifest, .assemblies = &.{}, .records = &.{},
+        .source_to_bundle = source_to_bundle, .bases = bases, .rows = rows.*, .method_owner = &.{},
+    };
+    loaded_bundle = bundle;
+    defer loaded_bundle = null;
+
+    const modified = try arena.create(Type);
+    modified.* = .{ .modified = .{ .required = false, .modifier = modifier_type, .unmodified = inner } };
+
+    try std.testing.expectEqual(@as(u32, 3), modified.modified.modifier.typeref.handle.assembly);
+    try std.testing.expectEqual(@as(u32, 7), modified.modified.modifier.typeref.handle.rid);
+    try std.testing.expect(bundle.isConstModifier(modified.modified.modifier.typeref.handle));
+    const unwrapped = unwrapConst(modified);
+    try std.testing.expect(unwrapped.const_);
+    try std.testing.expectEqual(inner, unwrapped.inner);
+
+    try type_ref_obj.put(arena, "namespace", .{ .string = "Contoso" });
+    const arbitrary = unwrapConst(modified);
+    try std.testing.expect(!arbitrary.const_);
+    try type_ref_obj.put(arena, "namespace", .{ .string = "System.Runtime.CompilerServices" });
+    try type_ref_obj.put(arena, "name", .{ .string = "IsVolatile" });
+    const volatile_result = unwrapConst(modified);
+    try std.testing.expect(!volatile_result.const_);
+}
+
+// ---------------------------------------------------------------------------
+// Manifest parser: table-driven negative cases.
+//
+// The IR loader is the gate between the exporter and the generator. A shape
+// that slips through here becomes a silent misinterpretation of the metadata
+// downstream, so every rejection the parser promises is pinned by a test.
+// ---------------------------------------------------------------------------
+
+/// A minimal valid v2 manifest, used as the base for the negative cases.
+const valid_manifest_json =
+    \\{"format":"winmd-ir","schemaVersion":2,"formatVersion":2,"recordsFile":"records.jsonl",
+    \\"assemblies":[],"totals":{"records":0,"byTable":[]}}
+;
+
+test "manifest parser accepts a minimal valid v2 manifest" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const parsed = try parseManifest(arena, valid_manifest_json);
+    try std.testing.expectEqual(@as(u32, 2), parsed.schema_version);
+    try std.testing.expectEqual(@as(u32, 2), parsed.format_version);
+    try std.testing.expectEqualStrings("records.jsonl", parsed.records_file);
+    try std.testing.expectEqual(@as(u32, 0), parsed.total_records);
+}
+
+test "manifest parser rejects malformed shapes" {
+    const cases = [_]struct { name: []const u8, json: []const u8 }{
+        .{
+            .name = "not JSON",
+            .json = "{",
+        },
+        .{
+            .name = "root is not an object",
+            .json = "[]",
+        },
+        .{
+            .name = "wrong format marker",
+            .json =
+            \\{"format":"something-else","schemaVersion":2,"formatVersion":2,"recordsFile":"records.jsonl","assemblies":[],"totals":{"records":0,"byTable":[]}}
+            ,
+        },
+        .{
+            .name = "schemaVersion without formatVersion",
+            .json =
+            \\{"format":"winmd-ir","schemaVersion":2,"recordsFile":"records.jsonl","assemblies":[],"totals":{"records":0,"byTable":[]}}
+            ,
+        },
+        .{
+            .name = "schemaVersion and formatVersion disagree",
+            .json =
+            \\{"format":"winmd-ir","schemaVersion":2,"formatVersion":1,"recordsFile":"records.jsonl","assemblies":[],"totals":{"records":0,"byTable":[]}}
+            ,
+        },
+        .{
+            .name = "unsupported schema version",
+            .json =
+            \\{"format":"winmd-ir","schemaVersion":3,"formatVersion":3,"recordsFile":"records.jsonl","assemblies":[],"totals":{"records":0,"byTable":[]}}
+            ,
+        },
+        .{
+            .name = "missing recordsFile",
+            .json =
+            \\{"format":"winmd-ir","schemaVersion":2,"formatVersion":2,"assemblies":[],"totals":{"records":0,"byTable":[]}}
+            ,
+        },
+        .{
+            .name = "empty recordsFile",
+            .json =
+            \\{"format":"winmd-ir","schemaVersion":2,"formatVersion":2,"recordsFile":"","assemblies":[],"totals":{"records":0,"byTable":[]}}
+            ,
+        },
+        .{
+            .name = "missing assemblies",
+            .json =
+            \\{"format":"winmd-ir","schemaVersion":2,"formatVersion":2,"recordsFile":"records.jsonl","totals":{"records":0,"byTable":[]}}
+            ,
+        },
+        .{
+            .name = "missing totals",
+            .json =
+            \\{"format":"winmd-ir","schemaVersion":2,"formatVersion":2,"recordsFile":"records.jsonl","assemblies":[]}
+            ,
+        },
+        .{
+            .name = "assemblies is not an array",
+            .json =
+            \\{"format":"winmd-ir","schemaVersion":2,"formatVersion":2,"recordsFile":"records.jsonl","assemblies":{},"totals":{"records":0,"byTable":[]}}
+            ,
+        },
+        .{
+            .name = "unknown root property",
+            .json =
+            \\{"format":"winmd-ir","schemaVersion":2,"formatVersion":2,"recordsFile":"records.jsonl","assemblies":[],"totals":{"records":0,"byTable":[]},"surprise":1}
+            ,
+        },
+    };
+
+    for (cases) |c| {
+        var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+        defer arena_state.deinit();
+        const arena = arena_state.allocator();
+        const result = parseManifest(arena, c.json);
+        try std.testing.expectError(error.InvalidIr, result);
+    }
+}
+
+test "manifest parser rejects an assembly whose index does not match its position" {
+    const json =
+        \\{"format":"winmd-ir","schemaVersion":2,"formatVersion":2,"recordsFile":"records.jsonl",
+        \\"assemblies":[{"index":7,"identityKey":"A","name":"N","version":"1.0.0.0","culture":null,
+        \\"publicKeyToken":null,"publicKeyHex":null,"flags":0,"hashAlgorithm":"sha256",
+        \\"path":"a.winmd","fileSize":10,"sha256":"00","recordCount":0,
+        \\"module":{"name":"a.dll","generation":0,"mvid":"m","generationId":"g","baseGenerationId":"b"},
+        \\"tables":[]}],"totals":{"records":0,"byTable":[]}}
+    ;
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    try std.testing.expectError(error.InvalidIr, parseManifest(arena, json));
+}
+
+test "manifest parser rejects duplicate assembly identities" {
+    const json =
+        \\{"format":"winmd-ir","schemaVersion":2,"formatVersion":2,"recordsFile":"records.jsonl",
+        \\"assemblies":[
+        \\{"index":0,"identityKey":"Same","name":"N","version":"1.0.0.0","culture":null,
+        \\"publicKeyToken":null,"publicKeyHex":null,"flags":0,"hashAlgorithm":"sha256",
+        \\"path":"a.winmd","fileSize":10,"sha256":"00","recordCount":0,
+        \\"module":{"name":"a.dll","generation":0,"mvid":"m","generationId":"g","baseGenerationId":"b"},
+        \\"tables":[]},
+        \\{"index":1,"identityKey":"Same","name":"N","version":"1.0.0.0","culture":null,
+        \\"publicKeyToken":null,"publicKeyHex":null,"flags":0,"hashAlgorithm":"sha256",
+        \\"path":"b.winmd","fileSize":10,"sha256":"00","recordCount":0,
+        \\"module":{"name":"b.dll","generation":0,"mvid":"m","generationId":"g","baseGenerationId":"b"},
+        \\"tables":[]}],
+        \\"totals":{"records":0,"byTable":[]}}
+    ;
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    try std.testing.expectError(error.InvalidIr, parseManifest(arena, json));
+}
+
+test "manifest parser rejects an unknown property inside an assembly" {
+    const json =
+        \\{"format":"winmd-ir","schemaVersion":2,"formatVersion":2,"recordsFile":"records.jsonl",
+        \\"assemblies":[{"index":0,"identityKey":"A","name":"N","version":"1.0.0.0","culture":null,
+        \\"publicKeyToken":null,"publicKeyHex":null,"flags":0,"hashAlgorithm":"sha256",
+        \\"path":"a.winmd","fileSize":10,"sha256":"00","recordCount":0,
+        \\"module":{"name":"a.dll","generation":0,"mvid":"m","generationId":"g","baseGenerationId":"b"},
+        \\"tables":[],"surprise":true}],"totals":{"records":0,"byTable":[]}}
+    ;
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    try std.testing.expectError(error.InvalidIr, parseManifest(arena, json));
 }

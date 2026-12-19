@@ -39,6 +39,8 @@ internal static class TestFixtures
     public const int TD_SeqClass = 15;
     public const int TD_EmptyType = 16;
     public const int TD_AllTypesAttribute = 17;
+    public const int TD_IsConst = 18;
+    public const int TD_NotConst = 19;
 
     // TypeRef rids in Test.Alpha.winmd.
     public const int TR_Object = 1;
@@ -51,6 +53,8 @@ internal static class TestFixtures
     public const int TR_Inner = 8;
     public const int TR_Deep = 9;
     public const int TR_Guid = 10;
+    public const int TR_IsConst = 11;
+    public const int TR_WrongIsConst = 12;
 
     // AssemblyRef rids in Test.Alpha.winmd.
     public const int AR_NetStandard = 1;
@@ -202,7 +206,11 @@ internal static class TestFixtures
             b.GetOrAddString("Test.Res.Linked"), afExtra, 16);
         _ = resEmbedded; _ = resLinked;
 
-        var tdInfo = new (TypeAttributes Attr, string Ns, string Name, EntityHandle Base)[TD_AllTypesAttribute + 1];
+        var trCompilerServices = b.AddTypeReference(arNetStandard, b.GetOrAddString("System.Runtime.CompilerServices"), b.GetOrAddString("IsConst"));
+        var trWrongIsConst = b.AddTypeReference(arNetStandard, b.GetOrAddString("Contoso"), b.GetOrAddString("IsConst"));
+        _ = trCompilerServices; _ = trWrongIsConst;
+
+        var tdInfo = new (TypeAttributes Attr, string Ns, string Name, EntityHandle Base)[TD_NotConst + 1];
         tdInfo[TD_Module] = (TypeAttributes.NotPublic, "", "<Module>", default);
         tdInfo[TD_Color] = (TypeAttributes.Public | TypeAttributes.Sealed, "Test.Ns", "Color", trEnum);
         tdInfo[TD_WideEnum] = (TypeAttributes.Public | TypeAttributes.Sealed, "Test.Ns", "WideEnum", trEnum);
@@ -220,6 +228,8 @@ internal static class TestFixtures
         tdInfo[TD_SeqClass] = (TypeAttributes.Public | TypeAttributes.Sealed | TypeAttributes.SequentialLayout | TypeAttributes.BeforeFieldInit, "Test.Ns", "SeqClass", trObj);
         tdInfo[TD_EmptyType] = (TypeAttributes.Public, "Test.Ns", "EmptyType", trObj);
         tdInfo[TD_AllTypesAttribute] = (TypeAttributes.Public | TypeAttributes.BeforeFieldInit, "Test.Ns", "AllTypesAttribute", trObj);
+        tdInfo[TD_IsConst] = (TypeAttributes.Public, "System.Runtime.CompilerServices", "IsConst", trObj);
+        tdInfo[TD_NotConst] = (TypeAttributes.Public, "Test.Ns", "NotConst", trObj);
 
         var fields = new List<FieldPlan>();
         FieldPlan F(int typeRid, string name, FieldAttributes attrs, Action<BlobBuilder> sig)
@@ -284,6 +294,22 @@ internal static class TestFixtures
         F(TD_MyClass, "f_modcombined", FieldAttributes.Public, bb =>
         {
             bb.WriteByte(0x06); bb.WriteByte(0x1F); EncodeTD(bb, TD_ModReq); bb.WriteByte(0x20); EncodeTD(bb, TD_ModOpt); bb.WriteByte(0x08);
+        });
+        F(TD_MyClass, "f_const_typedef", FieldAttributes.Public, bb =>
+        {
+            bb.WriteByte(0x06); bb.WriteByte(0x20); EncodeTD(bb, TD_IsConst); bb.WriteByte(0x0F); bb.WriteByte(0x08);
+        });
+        F(TD_MyClass, "f_const_typeref", FieldAttributes.Public, bb =>
+        {
+            bb.WriteByte(0x06); bb.WriteByte(0x20); EncodeTR(bb, TR_IsConst); bb.WriteByte(0x0F); bb.WriteByte(0x08);
+        });
+        F(TD_MyClass, "f_wrong_isconst", FieldAttributes.Public, bb =>
+        {
+            bb.WriteByte(0x06); bb.WriteByte(0x20); EncodeTR(bb, TR_WrongIsConst); bb.WriteByte(0x0F); bb.WriteByte(0x08);
+        });
+        F(TD_MyClass, "f_notconst", FieldAttributes.Public, bb =>
+        {
+            bb.WriteByte(0x06); bb.WriteByte(0x20); EncodeTD(bb, TD_NotConst); bb.WriteByte(0x0F); bb.WriteByte(0x08);
         });
         F(TD_MyClass, "f_typedref", FieldAttributes.Public, bb => bb.WriteBytes(new byte[] { 0x06, 0x16 }));
         F(TD_MyClass, "f_intptr", FieldAttributes.Public, bb => bb.WriteBytes(new byte[] { 0x06, 0x18 }));
@@ -867,11 +893,11 @@ internal static class TestFixtures
 
     // ------------------------------------------------------------------ Test.Beta.winmd
 
-    public static void BuildBeta(string path)
+    public static void BuildBeta(string path, string assemblyName = "Test.Beta", Version? version = null)
     {
         var b = new MetadataBuilder();
         var mod = b.AddModule(0, b.GetOrAddString(BetaFile), b.GetOrAddGuid(BetaMvid), default, default);
-        var asm = b.AddAssembly(b.GetOrAddString("Test.Beta"), new Version(2, 0, 0, 0), b.GetOrAddString(""),
+        var asm = b.AddAssembly(b.GetOrAddString(assemblyName), version ?? new Version(2, 0, 0, 0), b.GetOrAddString(""),
             b.GetOrAddBlob(BetaPublicKey), AssemblyFlags.PublicKey, AssemblyHashAlgorithm.Sha1);
         var ar = b.AddAssemblyReference(b.GetOrAddString("netstandard"), new Version(2, 1, 0, 0),
             b.GetOrAddString(""), default, (AssemblyFlags)0, default);
@@ -931,6 +957,73 @@ internal static class TestFixtures
     }
 
     // ------------------------------------------------------------------ failure fixtures
+
+    public static void BuildExternalEnumConsumer(string path, string assemblyName = "Test.MissingEnum")
+    {
+        BuildExternalEnumMetadata(path, assemblyName, namedEnum: false, serializedName: null);
+    }
+
+    public static void BuildSerializedEnumConsumer(string path, string serializedName)
+    {
+        BuildExternalEnumMetadata(path, "Test.UnknownSerialized", namedEnum: true, serializedName);
+    }
+
+    private static void BuildExternalEnumMetadata(string path, string assemblyName, bool namedEnum, string? serializedName)
+    {
+        var b = new MetadataBuilder();
+        b.AddModule(0, b.GetOrAddString(Path.GetFileName(path)), b.GetOrAddGuid(Guid.NewGuid()), default, default);
+        var assembly = b.AddAssembly(b.GetOrAddString(assemblyName), new Version(1, 0, 0, 0), b.GetOrAddString(""),
+            default, (AssemblyFlags)0, AssemblyHashAlgorithm.Sha1);
+        var arBeta = b.AddAssemblyReference(b.GetOrAddString("Test.Beta"), new Version(2, 0, 0, 0),
+            b.GetOrAddString(""), b.GetOrAddBlob(BetaPublicKey), AssemblyFlags.PublicKey, default);
+        var trExternal = b.AddTypeReference(arBeta, b.GetOrAddString("Test.Beta"), b.GetOrAddString("ExternalEnum"));
+        if (namedEnum)
+        {
+            // A second input with the same unqualified enum name makes an unqualified
+            // serialized identity ambiguous. The assembly-qualified case must still win.
+            b.AddTypeDefinition(TypeAttributes.Public | TypeAttributes.Sealed, b.GetOrAddString("Test.Beta"),
+                b.GetOrAddString("Enum"), default, MetadataTokens.FieldDefinitionHandle(1), MetadataTokens.MethodDefinitionHandle(1));
+            b.AddFieldDefinition(FieldAttributes.Public | FieldAttributes.SpecialName | FieldAttributes.RTSpecialName,
+                b.GetOrAddString("value__"), b.GetOrAddBlob(new byte[] { 0x06, 0x08 }));
+        }
+        b.AddTypeDefinition(TypeAttributes.NotPublic, b.GetOrAddString(""), b.GetOrAddString("<Module>"),
+            default, MetadataTokens.FieldDefinitionHandle(1), MetadataTokens.MethodDefinitionHandle(1));
+        var tdAttribute = b.AddTypeDefinition(TypeAttributes.Public, b.GetOrAddString("Test"), b.GetOrAddString("ExternalAttribute"),
+            default, MetadataTokens.FieldDefinitionHandle(1), MetadataTokens.MethodDefinitionHandle(1));
+        var ctorSignature = new BlobBuilder();
+        ctorSignature.WriteByte(0x20);
+        ctorSignature.WriteCompressedInteger(namedEnum ? 0 : 1);
+        ctorSignature.WriteByte(0x01);
+        if (!namedEnum)
+        {
+            ctorSignature.WriteByte(0x11);
+            ctorSignature.WriteCompressedInteger((MetadataTokens.GetRowNumber(trExternal) << 2) | 1);
+        }
+        var ctor = b.AddMethodDefinition(MethodAttributes.Public | MethodAttributes.SpecialName | MethodAttributes.RTSpecialName,
+            MethodImplAttributes.IL, b.GetOrAddString(".ctor"), b.GetOrAddBlob(ctorSignature), -1, MetadataTokens.ParameterHandle(1));
+        b.AddParameter(ParameterAttributes.None, b.GetOrAddString(""), 0);
+        if (!namedEnum)
+        {
+            b.AddParameter(ParameterAttributes.None, b.GetOrAddString("mode"), 1);
+        }
+        var blob = new BlobBuilder();
+        var encoder = new BlobEncoder(blob);
+        if (namedEnum)
+        {
+            encoder.CustomAttributeSignature(f => { }, n =>
+            {
+                n.Count(1).AddArgument(false, out NamedArgumentTypeEncoder t, out NameEncoder name, out LiteralEncoder value);
+                t.ScalarType().Enum(serializedName!); name.Name("Mode"); value.Scalar().Constant(1);
+            });
+        }
+        else
+        {
+            encoder.CustomAttributeSignature(f => f.AddArgument().Scalar().Constant(1), n => n.Count(0));
+        }
+        b.AddCustomAttribute((EntityHandle)assembly, (EntityHandle)ctor, b.GetOrAddBlob(blob));
+        _ = tdAttribute;
+        WritePe(b, path, suppressValidation: true);
+    }
 
     public static void BuildBadCa(string path)
     {

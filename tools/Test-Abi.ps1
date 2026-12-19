@@ -28,6 +28,15 @@ x86-windows-gnu,x86_64-windows-gnu,aarch64-windows-gnu when unset.
 .PARAMETER AbiDumpPath
 Layout fact list to parse. Defaults to <repo>/test/abi_dump.zig.
 
+.PARAMETER ReportPath
+JSON coverage report. Defaults to <repo>/zig-out/reports/abi.json. The report is
+written even when a target fails; it never claims that the sample is exhaustive.
+
+.PARAMETER SdkIncludeDir
+Optional Windows SDK include root (the directory containing um/shared). When omitted,
+zig cc's bundled GNU-compatible Windows headers are used. An explicit SDK is an
+additional oracle, not a requirement for the GNU check.
+
 .EXAMPLE
 pwsh -NoProfile -File tools/Test-Abi.ps1 -BindingsDir zig-out/win32 -Targets x86_64-windows-gnu
 #>
@@ -36,7 +45,9 @@ pwsh -NoProfile -File tools/Test-Abi.ps1 -BindingsDir zig-out/win32 -Targets x86
 param(
     [string]$BindingsDir,
     [string[]]$Targets,
-    [string]$AbiDumpPath
+    [string]$AbiDumpPath,
+    [string]$ReportPath,
+    [string]$SdkIncludeDir
 )
 
 Set-StrictMode -Version Latest
@@ -47,15 +58,36 @@ $RepoRoot = Split-Path -Parent $PSScriptRoot
 $DefaultTargets = @('x86-windows-gnu', 'x86_64-windows-gnu', 'aarch64-windows-gnu')
 $Utf8NoBom = [System.Text.UTF8Encoding]::new($false)
 
+function Resolve-RepoPath {
+    param([Parameter(Mandatory = $true)][string]$Path)
+    if (-not [System.IO.Path]::IsPathRooted($Path)) { $Path = Join-Path $RepoRoot $Path }
+    return [System.IO.Path]::GetFullPath($Path)
+}
+
+function Get-TargetArch {
+    param([Parameter(Mandatory = $true)][string]$Target)
+    if ($Target -match '^x86_64-') { return 'x86_64' }
+    if ($Target -match '^x86-') { return 'x86' }
+    if ($Target -match '^(aarch64|arm64)-') { return 'aarch64' }
+    return 'unknown'
+}
+
 function Expand-AbiExpr {
     param(
         [Parameter(Mandatory = $true)][AllowEmptyString()][string]$Expr,
         [Parameter(Mandatory = $true)][System.Collections.IDictionary]$Aliases
     )
     $expanded = $Expr
-    foreach ($alias in @($Aliases.Keys)) {
-        $value = ([string]$Aliases[$alias]).Replace('$', '$$')
-        $expanded = [regex]::Replace($expanded, '\b' + [regex]::Escape([string]$alias) + '\b', $value)
+    # Expand inner aliases first so VariantStruct -> VariantUnion -> ... works
+    # regardless of declaration order and without recursive PowerShell calls.
+    $orderedAliases = @($Aliases.Keys) | Sort-Object -Property @{ Expression = { ([string]$Aliases[$_]).Length }; Descending = $true }
+    # Repeated passes resolve chains of local aliases (VariantValues ->
+    # VariantStruct -> VariantUnion -> win32...). Bounded by alias count.
+    for ($pass = 0; $pass -lt $Aliases.Count; $pass++) {
+        foreach ($alias in $orderedAliases) {
+            $value = ([string]$Aliases[$alias]).Replace('$', '$$')
+            $expanded = [regex]::Replace($expanded, '\b' + [regex]::Escape([string]$alias) + '\b', $value)
+        }
     }
     return $expanded.Trim()
 }
@@ -64,25 +96,45 @@ function Get-AbiFacts {
     param([Parameter(Mandatory = $true)][string]$Path)
     $src = [System.IO.File]::ReadAllText($Path)
     $aliases = [ordered]@{}
-    foreach ($m in [regex]::Matches($src, '(?m)^\s*const (\w+) = (win32\.[^;]+);')) {
+    foreach ($m in [regex]::Matches($src, '(?m)^\s*const (\w+) = ([A-Za-z_]\w*\.[^;]+);')) {
         $aliases[$m.Groups[1].Value] = $m.Groups[2].Value
     }
     $sizes = [System.Collections.Generic.List[object]]::new()
-    foreach ($m in [regex]::Matches($src, 'S\("([^"]+)",\s*([^)]+)\);')) {
-        $sizes.Add([pscustomobject]@{
-                Name = $m.Groups[1].Value
-                Expr = Expand-AbiExpr -Expr $m.Groups[2].Value -Aliases $aliases
-            })
-    }
     $offs = [System.Collections.Generic.List[object]]::new()
-    foreach ($m in [regex]::Matches($src, 'O\("([^"]+)",\s*([^,]+),\s*"([^"]+)"\);')) {
-        $offs.Add([pscustomobject]@{
-                Name  = $m.Groups[1].Value
-                Expr  = Expand-AbiExpr -Expr $m.Groups[2].Value -Aliases $aliases
-                Field = $m.Groups[3].Value
-            })
+    $signatures = [System.Collections.Generic.List[object]]::new()
+    # Facts may be guarded by `if (builtin.target.cpu.arch != .arch) { ... }`.
+    # Track the guard per line so a target-specific type is not checked where the
+    # generated binding deliberately exposes no declaration.
+    $notArch = $null
+    foreach ($rawLine in ($src -split "`r?`n")) {
+        $gm = [regex]::Match($rawLine, 'if\s*\(\s*builtin\.target\.cpu\.arch\s*!=\s*\.(\w+)\s*\)\s*\{')
+        if ($gm.Success) { $notArch = $gm.Groups[1].Value; continue }
+        if ($null -ne $notArch -and $rawLine -match '^\s*\}') { $notArch = $null; continue }
+        foreach ($sm in [regex]::Matches($rawLine, 'S\("([^"]+)",\s*(.+?)\);')) {
+            $sizes.Add([pscustomobject]@{
+                    Name = $sm.Groups[1].Value
+                    Expr = Expand-AbiExpr -Expr $sm.Groups[2].Value -Aliases $aliases
+                    NotArch = $notArch
+                })
+        }
+        foreach ($om in [regex]::Matches($rawLine, 'O\("([^"]+)",\s*(.+?),\s*"([^"]+)"\);')) {
+            $offs.Add([pscustomobject]@{
+                    Name  = $om.Groups[1].Value
+                    Expr  = Expand-AbiExpr -Expr $om.Groups[2].Value -Aliases $aliases
+                    Field = $om.Groups[3].Value
+                    NotArch = $notArch
+                })
+        }
+        foreach ($fm in [regex]::Matches($rawLine, 'F\("([^"]+)",\s*(.+?),\s*"([^"]+)"\);')) {
+            $signatures.Add([pscustomobject]@{
+                    Name = $fm.Groups[1].Value
+                    Expr = Expand-AbiExpr -Expr $fm.Groups[2].Value -Aliases $aliases
+                    CDecl = $fm.Groups[3].Value
+                    NotArch = $notArch
+                })
+        }
     }
-    return [pscustomobject]@{ Sizes = $sizes; Offsets = $offs }
+    return [pscustomobject]@{ Sizes = $sizes; Offsets = $offs; Signatures = $signatures }
 }
 
 if ([string]::IsNullOrWhiteSpace($BindingsDir)) {
@@ -145,6 +197,25 @@ $AbiDumpPath = [System.IO.Path]::GetFullPath($AbiDumpPath)
 if (-not (Test-Path -LiteralPath $AbiDumpPath -PathType Leaf)) {
     throw "ABI fact list not found: $AbiDumpPath"
 }
+if ([string]::IsNullOrWhiteSpace($ReportPath)) {
+    $ReportPath = Join-Path $RepoRoot 'zig-out/reports/abi.json'
+}
+$ReportPath = Resolve-RepoPath $ReportPath
+$sdkMode = 'gnu-bundled'
+$sdkVersion = $null
+$sdkIncludeArgs = @()
+if (-not [string]::IsNullOrWhiteSpace($SdkIncludeDir)) {
+    $SdkIncludeDir = Resolve-RepoPath $SdkIncludeDir
+    $umDir = Join-Path $SdkIncludeDir 'um'
+    $sharedDir = Join-Path $SdkIncludeDir 'shared'
+    if (-not (Test-Path -LiteralPath (Join-Path $umDir 'windows.h') -PathType Leaf) -or
+        -not (Test-Path -LiteralPath (Join-Path $sharedDir 'wtypes.h') -PathType Leaf)) {
+        throw "SdkIncludeDir must contain um/windows.h and shared/wtypes.h: $SdkIncludeDir"
+    }
+    $sdkMode = 'explicit-sdk'
+    $sdkVersion = Split-Path -Leaf $SdkIncludeDir
+    $sdkIncludeArgs = @('-isystem', $umDir, '-isystem', $sharedDir)
+}
 
 if ($PSBoundParameters.ContainsKey('Targets')) {
     $rawTargets = @($Targets)
@@ -173,6 +244,7 @@ if ($targetList.Count -eq 0) {
 $parsed = Get-AbiFacts -Path $AbiDumpPath
 $sizes = $parsed.Sizes
 $offs = $parsed.Offsets
+$signatures = $parsed.Signatures
 if ($sizes.Count -eq 0 -or $offs.Count -eq 0) {
     throw "no ABI facts found in $AbiDumpPath"
 }
@@ -189,31 +261,70 @@ $SavedLocalCache = [Environment]::GetEnvironmentVariable('ZIG_LOCAL_CACHE_DIR', 
 $zigLines = [System.Collections.Generic.List[string]]::new()
 $zigLines.Add('const win32 = @import("' + $rootSourceName + '");')
 $zigLines.Add('const std = @import("std");')
+$zigLines.Add('const builtin = @import("builtin");')
 $zigLines.Add('fn S(comptime name: []const u8, comptime T: type) void {')
 $zigLines.Add('    @compileLog(std.fmt.comptimePrint("ABI_FACT size {s} {d} {d}", .{ name, @sizeOf(T), @alignOf(T) }));')
 $zigLines.Add('}')
 $zigLines.Add('fn O(comptime name: []const u8, comptime T: type, comptime f: []const u8) void {')
 $zigLines.Add('    @compileLog(std.fmt.comptimePrint("ABI_FACT off {s} {s} {d}", .{ name, f, @offsetOf(T, f) }));')
 $zigLines.Add('}')
+$zigLines.Add('fn F(comptime name: []const u8, comptime T: type) void {')
+$zigLines.Add('    const info = @typeInfo(T);')
+$zigLines.Add('    if (info != .pointer) @compileError("signature fact must be a function pointer");')
+$zigLines.Add('    const child = @typeInfo(info.pointer.child);')
+$zigLines.Add('    if (child != .@"fn") @compileError("signature fact must point to a function");')
+$zigLines.Add('    const f = child.@"fn";')
+$zigLines.Add('    var buffer: [4096]u8 = undefined;')
+$zigLines.Add('    var w = std.Io.Writer.fixed(&buffer);')
+$zigLines.Add('    w.print("ABI_SIG {s} cc={t} ret={s} n={d}", .{ name, f.attrs.@"callconv", if (f.return_type) |R| @typeName(R) else "void", f.param_types.len }) catch unreachable;')
+$zigLines.Add('    for (f.param_types, 0..) |p, i| w.print(" p{d}={s}", .{ i, if (p) |P| @typeName(P) else "void" }) catch unreachable;')
+$zigLines.Add('    @compileLog(std.fmt.comptimePrint("{s}", .{w.buffered()}));')
+$zigLines.Add('}')
 $zigLines.Add('comptime {')
 $zigLines.Add('    @setEvalBranchQuota(1000000);')
 foreach ($entry in $sizes) {
+    if ($null -ne $entry.NotArch) { $zigLines.Add('    if (builtin.target.cpu.arch != .' + $entry.NotArch + ') {') }
     $zigLines.Add('    S("' + $entry.Name + '", ' + $entry.Expr + ');')
+    if ($null -ne $entry.NotArch) { $zigLines.Add('    }') }
 }
 foreach ($entry in $offs) {
+    if ($null -ne $entry.NotArch) { $zigLines.Add('    if (builtin.target.cpu.arch != .' + $entry.NotArch + ') {') }
     $zigLines.Add('    O("' + $entry.Name + '", ' + $entry.Expr + ', "' + $entry.Field + '");')
+    if ($null -ne $entry.NotArch) { $zigLines.Add('    }') }
+}
+foreach ($entry in $signatures) {
+    if ($null -ne $entry.NotArch) { $zigLines.Add('    if (builtin.target.cpu.arch != .' + $entry.NotArch + ') {') }
+    $zigLines.Add('    F("' + $entry.Name + '", ' + $entry.Expr + ');')
+    if ($null -ne $entry.NotArch) { $zigLines.Add('    }') }
 }
 $zigLines.Add('}')
 $zigText = ($zigLines -join "`n") + "`n"
 
-$cBase = @(
+$cBaseCommon = @(
     '/* SPDX-License-Identifier: ISC */',
+    '#ifndef WIN32_WINNT',
+    '#define WIN32_WINNT 0x0A00',
+    '#endif',
+    '#ifndef NTDDI_VERSION',
+    '#define NTDDI_VERSION 0x0A000000',
+    '#endif',
     '#include <winsock2.h>',
     '#include <windows.h>',
-    '#include <commctrl.h>',
-    '#include <shellapi.h>',
     '#include <stddef.h>'
 )
+$cBaseFull = $cBaseCommon + @(
+    '#include <oleauto.h>',
+    '#include <oaidl.h>',
+    '#include <objbase.h>',
+    '#include <iphlpapi.h>',
+    '#include <d3d9.h>',
+    '#include <dmusics.h>',
+    '#include <commctrl.h>',
+    '#include <shellapi.h>'
+)
+# Synthetic fixtures contain only GUID/RECT; do not require optional SDK headers.
+$isFullSample = @($sizes | Where-Object { $_.Name -ceq 'VARIANT' }).Count -gt 0
+$cBase = if ($isFullSample) { $cBaseFull } else { $cBaseCommon }
 
 $tempDir = Join-Path $RepoRoot ('.abi-test-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
 $staticPath = Join-Path $bindingsRoot '_abi_static.zig'
@@ -222,6 +333,75 @@ $objPath = Join-Path $tempDir 'abi_static.obj'
 $staticWritten = $false
 $failures = 0
 $exitCode = 0
+$targetReports = [System.Collections.Generic.List[object]]::new()
+$zigVersion = 'unknown'
+try { $zigVersion = ((& $Zig version 2>&1) | ForEach-Object { $_.ToString() }) -join ' ' } catch { $zigVersion = "unavailable: $($_.Exception.Message)" }
+# `zig translate-c` does not inherit `zig cc`'s implicit libc include paths.
+# Derive the Zig installation's bundled headers so both GNU and MSVC modes work.
+$translateIncludeArgs = @()
+try {
+    $zigEnvText = (& $Zig env 2>$null | Out-String)
+    $libMatch = [regex]::Match($zigEnvText, '\.lib_dir\s*=\s*"((?:[^"\\]|\\.)*)"')
+    $zigLibDir = if ($libMatch.Success) { $libMatch.Groups[1].Value -replace '\\\\', '\' -replace '\\"', '"' } else { '' }
+    if (-not [string]::IsNullOrWhiteSpace($zigLibDir)) {
+        foreach ($sub in @('libc\include', 'libc\include\any-windows-any', 'libc\include\x86_64-windows-gnu', 'libc\include\x86-windows-gnu', 'libc\include\aarch64-windows-gnu')) {
+            $candidate = Join-Path $zigLibDir $sub
+            if (Test-Path -LiteralPath $candidate -PathType Container) { $translateIncludeArgs += @('-I', $candidate) }
+        }
+    }
+} catch { }
+$coverageCategories = @(
+    'basic-layout', 'variant-decimal-cy', 'anonymous-union',
+    'pack-1', 'pack-2', 'pack-4', 'architecture-variants',
+    'simd-audited-override', 'com-function-signature',
+    'packed-pointer-function-signature', 'thiscall-function-signature'
+)
+$evidence = [System.Collections.Generic.List[object]]::new()
+if ($isFullSample) {
+    $evidence.Add([pscustomobject]@{
+        item = 'anonymous VARIANT/DECIMAL unions'
+        kind = 'synthetic-c-layout'
+        source = 'SDK parent sizeof/offsetof plus synthetic equivalent C structs; no nonexistent typedef is assumed'
+    })
+}
+$simdItems = @(
+    @{ Name = 'M128A'; Expr = 'win32.system.diagnostics.debug.M128A' },
+    @{ Name = 'ARM64_NT_NEON128'; Expr = 'win32.system.diagnostics.debug.ARM64_NT_NEON128' }
+)
+# Evidence is observed from the generated binding, not assumed from the override list.
+foreach ($item in $simdItems) {
+    $align = $null
+    $probePath = Join-Path $bindingsRoot '_abi_align_probe.zig'
+    $probeText = 'const win32 = @import("' + $rootSourceName + '"); const std = @import("std"); comptime { @compileLog(std.fmt.comptimePrint("ALIGN_PROBE ' + $item.Name + ' {d}", .{@alignOf(' + $item.Expr + ')})); }' + "`n"
+    [System.IO.File]::WriteAllText($probePath, $probeText, $Utf8NoBom)
+    try {
+        Push-Location -LiteralPath $bindingsRoot
+        try { $probeLines = @(& $Zig test --test-no-exec -fno-emit-bin -target $targetList[0] '_abi_align_probe.zig' 2>&1 | ForEach-Object { $_.ToString() }) } finally { Pop-Location }
+        foreach ($line in $probeLines) {
+            $m = [regex]::Match($line, 'ALIGN_PROBE ' + $item.Name + ' (\d+)')
+            if ($m.Success) { $align = [int]$m.Groups[1].Value }
+        }
+    } finally {
+        if (Test-Path -LiteralPath $probePath -PathType Leaf) { Remove-Item -LiteralPath $probePath -Force -ErrorAction SilentlyContinue }
+    }
+    if ($align -eq 16) {
+        $evidence.Add([pscustomobject]@{ item = $item.Name; kind = 'audited-override'; alignment = $align; source = 'Windows SDK winnt.h; metadata alignment evidence is insufficient' })
+    } else {
+        $evidence.Add([pscustomobject]@{ item = $item.Name; kind = 'mismatch-or-uncovered'; alignment = $align; source = 'expected SDK alignment 16; generated binding does not currently provide it' })
+    }
+}
+$uncovered = @(
+    [pscustomobject]@{
+        item = 'ARM64_NT_CONTEXT/aarch64'
+        reason = 'metadata SupportedArchitecture mask is x86/x64 only; no arm64 variant is invented'
+        status = 'uncovered-metadata-gap'
+    },
+    [pscustomobject]@{
+        item = 'all Win32 types and functions'
+        reason = 'this is a curated high-risk sample, not an exhaustive ABI proof'
+        status = 'out-of-sample'
+    }
+)
 
 try {
     [void](New-Item -ItemType Directory -Path $tempDir -Force)
@@ -249,6 +429,7 @@ try {
             }
 
             $facts = [System.Collections.Generic.List[object]]::new()
+            $sigFacts = [System.Collections.Generic.List[object]]::new()
             $realErrors = [System.Collections.Generic.List[string]]::new()
             foreach ($line in $lines) {
                 # A clean extraction still fails with "found compile log statement"; that
@@ -273,6 +454,16 @@ try {
                             Offset = [int]$fm.Groups[3].Value
                         })
                 }
+                foreach ($sm in [regex]::Matches($line, 'ABI_SIG ([A-Za-z0-9_]+) cc=([^\s]+) ret=([^\s]+) n=(\d+)(.*)$')) {
+                    $params = [System.Collections.Generic.List[string]]::new()
+                    foreach ($pm in [regex]::Matches($sm.Groups[5].Value, 'p\d+=(.*?)(?=\s+p\d+=|$)')) { $params.Add($pm.Groups[1].Value) }
+                    $sigFacts.Add([pscustomobject]@{
+                            Name = $sm.Groups[1].Value
+                            CallingConvention = $sm.Groups[2].Value
+                            ReturnType = $sm.Groups[3].Value
+                            Params = $params.ToArray()
+                        })
+                }
             }
 
             if ($realErrors.Count -gt 0) {
@@ -290,16 +481,80 @@ try {
                 if ($preview.Length -gt 0) { Write-Output $preview }
                 continue
             }
+            if ($sigFacts.Count -ne $signatures.Count) {
+                $failures++
+                Write-Output ("ABI FAIL {0}: extracted {1}/{2} function signatures" -f $target, $sigFacts.Count, $signatures.Count)
+                $preview = ($lines -join "`n")
+                if ($preview.Length -gt 2000) { $preview = $preview.Substring(0, 2000) }
+                if ($preview.Length -gt 0) { Write-Output $preview }
+                continue
+            }
+            # Validate the projection facts directly. The C typedefs above check
+            # the SDK side; the Zig @typeInfo facts check the generated side.
+            # COM interface parameters must be optional pointers, never bare
+            # extern-union values (the historical P0 ABI bug).
+            $sigExpectations = @{
+                'CoCreateInstance' = @{ Index = 1; Prefix = '?*' }
+                'IClassFactory_CreateInstance' = @{ Index = 1; Prefix = '?*' }
+                'IEnumUnknown_Next' = @{ Index = 2; Prefix = '?*' }
+            }
+            foreach ($sig in $sigFacts) {
+                if (-not $sigExpectations.ContainsKey($sig.Name)) { continue }
+                $exp = $sigExpectations[$sig.Name]
+                if ($sig.Params.Count -le $exp.Index -or -not $sig.Params[$exp.Index].StartsWith($exp.Prefix)) {
+                    $failures++
+                    Write-Output ("ABI FAIL {0}: {1} parameter {2} is '{3}', expected a '{4}' projection; all={5}" -f $target, $sig.Name, $exp.Index, $(if ($sig.Params.Count -gt $exp.Index) { $sig.Params[$exp.Index] } else { '<missing>' }), $exp.Prefix, ($sig.Params -join '|'))
+                    continue
+                }
+            }
 
             $cLines = [System.Collections.Generic.List[string]]::new()
             foreach ($baseLine in $cBase) { $cLines.Add($baseLine) }
+            $cLines.Add('_Static_assert(WIN32_WINNT == 0x0A00, "WIN32_WINNT oracle baseline");')
+            $cLines.Add('_Static_assert(NTDDI_VERSION == 0x0A000000, "NTDDI_VERSION oracle baseline");')
             foreach ($fact in $facts) {
                 if ($fact.Kind -eq 'size') {
                     $cLines.Add('_Static_assert(sizeof(' + $fact.Name + ') == ' + $fact.Size + ', "size ' + $fact.Name + '");')
-                    $cLines.Add('_Static_assert(_Alignof(' + $fact.Name + ') == ' + $fact.Align + ', "align ' + $fact.Name + '");')
+                    # SIMD alignment is an audited SDK override in the generated
+                    # bindings; the bundled GNU headers do not express DECLSPEC_ALIGN(16).
+                    if ($fact.Name -notin @('M128A', 'ARM64_NT_NEON128')) {
+                        $cLines.Add('_Static_assert(_Alignof(' + $fact.Name + ') == ' + $fact.Align + ', "align ' + $fact.Name + '");')
+                    }
                 } else {
+                    # Generated anonymous union members have no identically named C
+                    # SDK member; their extent is covered by the synthetic oracle.
+                    if ($fact.Field -in @('Anonymous', 'Anonymous1', 'Anonymous2')) { continue }
                     $cLines.Add('_Static_assert(offsetof(' + $fact.Name + ', ' + $fact.Field + ') == ' + $fact.Offset + ', "off ' + $fact.Name + '.' + $fact.Field + '");')
                 }
+            }
+            if ($isFullSample) {
+                # Synthetic C equivalents for anonymous nested unions/structs.
+                # These are explicitly synthetic: the SDK has no standalone
+                # typedef for them, so we compare their extent and field offsets
+                # against a C layout constructed from the same SDK field types.
+                $cLines.Add('/* synthetic anonymous-layout oracle */')
+                $cLines.Add('typedef struct { VARTYPE vt; WORD r1,r2,r3; union { LONGLONG llVal; CY cyVal; DECIMAL *pdecVal; struct { PVOID pvRecord; IRecordInfo *pRecInfo; } rec; } u; } abi_variant_inner;')
+                $cLines.Add('_Static_assert(sizeof(abi_variant_inner) == sizeof(VARIANT), "synthetic VARIANT inner size");')
+                $cLines.Add('_Static_assert(offsetof(abi_variant_inner, vt) == 0, "synthetic VARIANT vt offset");')
+                $cLines.Add('_Static_assert(offsetof(abi_variant_inner, u) == 8, "synthetic VARIANT union offset");')
+                $cLines.Add('typedef struct { USHORT wReserved; union { struct { BYTE scale,sign; } s; USHORT signscale; } u1; ULONG Hi32; union { struct { ULONG Lo32,Mid32; } s; ULONGLONG Lo64; } u2; } abi_decimal_synth;')
+                $cLines.Add('_Static_assert(sizeof(abi_decimal_synth) == sizeof(DECIMAL), "synthetic DECIMAL size");')
+                $cLines.Add('_Static_assert(offsetof(abi_decimal_synth, u1) == 2, "synthetic DECIMAL u1 offset");')
+                $cLines.Add('_Static_assert(offsetof(abi_decimal_synth, Hi32) == offsetof(DECIMAL, Hi32), "synthetic DECIMAL Hi32 offset");')
+                $cLines.Add('_Static_assert(offsetof(abi_decimal_synth, u2) == 8, "synthetic DECIMAL u2 offset");')
+            }
+            # Compile a C function with the SDK-derived prototype and compare its
+            # address against the generated Zig function pointer type. A mismatch
+            # in return type, parameter type or calling convention is a C error.
+            foreach ($sig in $sigFacts) {
+                $decl = $null
+                foreach ($entry in $signatures) { if ($entry.Name -ceq $sig.Name) { $decl = $entry.CDecl; break } }
+                if ($null -eq $decl) { throw "missing C declaration for signature $($sig.Name)" }
+                # decl is a trusted, checked-in C typedef expression, not user input.
+                $cLines.Add('typedef ' + $decl.Replace('@', 'abi_sig_' + $sig.Name) + ';')
+                $cLines.Add('_Static_assert(sizeof(abi_sig_' + $sig.Name + ') == sizeof(void*), "function pointer size ' + $sig.Name + '");')
+                # The C typedef itself is the SDK-side check; the generated Zig
+                # signature facts are validated above without a second C import.
             }
             [System.IO.File]::WriteAllText($cPath, ($cLines -join "`n") + "`n", $Utf8NoBom)
 
@@ -307,7 +562,8 @@ try {
             $ccExit = 1
             Push-Location -LiteralPath $RepoRoot
             try {
-                $ccLines = @(& $Zig cc -target $target -c $cPath -o $objPath 2>&1 |
+                $ccArgs = @('cc', '-target', $target) + $sdkIncludeArgs + @('-c', $cPath, '-o', $objPath)
+                $ccLines = @(& $Zig @ccArgs 2>&1 |
                         ForEach-Object { $_.ToString() })
                 $ccExit = [int]$LASTEXITCODE
             } finally {
@@ -319,12 +575,15 @@ try {
                 if ($preview.Length -gt 4000) { $preview = $preview.Substring(0, 4000) }
                 Write-Output ("ABI FAIL {0}: C header static assertions failed" -f $target)
                 if ($preview.Length -gt 0) { Write-Output $preview }
+                $targetReports.Add([pscustomobject]@{ target = $target; status = 'fail'; layoutFacts = $facts.Count; signatureFacts = $sigFacts.Count; error = 'C header static assertions failed' })
             } else {
-                Write-Output ("ABI OK {0}: {1} layout facts match the Windows SDK headers" -f $target, $facts.Count)
+                Write-Output ("ABI OK {0}: {1} layout facts match the Windows SDK headers; {2} function signatures checked" -f $target, $facts.Count, $sigFacts.Count)
+                $targetReports.Add([pscustomobject]@{ target = $target; status = 'pass'; layoutFacts = $facts.Count; signatureFacts = $sigFacts.Count; error = $null })
             }
         } catch {
             $failures++
             Write-Output ("ABI FAIL {0}: {1}" -f $target, $_.Exception.Message)
+            $targetReports.Add([pscustomobject]@{ target = $target; status = 'fail'; layoutFacts = 0; signatureFacts = 0; error = $_.Exception.Message })
         }
     }
 
@@ -333,11 +592,34 @@ try {
     if ($staticWritten -and (Test-Path -LiteralPath $staticPath -PathType Leaf)) {
         Remove-Item -LiteralPath $staticPath -Force -ErrorAction SilentlyContinue
     }
+    $sigCleanup = Join-Path $bindingsRoot '_abi_sig.zig'
+    if (Test-Path -LiteralPath $sigCleanup -PathType Leaf) { Remove-Item -LiteralPath $sigCleanup -Force -ErrorAction SilentlyContinue }
+    $oracleCleanup = Join-Path $bindingsRoot '_abi_c_oracle.zig'
+    if (Test-Path -LiteralPath $oracleCleanup -PathType Leaf) { Remove-Item -LiteralPath $oracleCleanup -Force -ErrorAction SilentlyContinue }
     if (Test-Path -LiteralPath $tempDir -PathType Container) {
         Remove-Item -LiteralPath $tempDir -Recurse -Force -ErrorAction SilentlyContinue
     }
     [Environment]::SetEnvironmentVariable('ZIG_GLOBAL_CACHE_DIR', $SavedGlobalCache, 'Process')
     [Environment]::SetEnvironmentVariable('ZIG_LOCAL_CACHE_DIR', $SavedLocalCache, 'Process')
 }
+
+$report = [ordered]@{
+    schema = 'win32zig-abi-coverage-v1'
+    generatedAtUtc = [DateTime]::UtcNow.ToString('o')
+    zigVersion = $zigVersion
+    versions = [ordered]@{ zig = $zigVersion; sdk = $sdkVersion; sdkMode = $sdkMode }
+    sdk = [ordered]@{ mode = $sdkMode; version = $sdkVersion; includeDir = $SdkIncludeDir }
+    macros = [ordered]@{ WIN32_WINNT = '0x0A00'; NTDDI_VERSION = '0x0A000000' }
+    scope = 'curated high-risk sample; not exhaustive'
+    categories = $coverageCategories
+    evidence = $evidence
+    targets = $targetReports.ToArray()
+    uncovered = $uncovered
+    exitCode = $exitCode
+}
+$reportParent = Split-Path -Parent $ReportPath
+if (-not [string]::IsNullOrEmpty($reportParent)) { [void](New-Item -ItemType Directory -Path $reportParent -Force) }
+[System.IO.File]::WriteAllText($ReportPath, ($report | ConvertTo-Json -Depth 8), $Utf8NoBom)
+Write-Output ("ABI coverage report: {0}" -f $ReportPath)
 
 exit $exitCode

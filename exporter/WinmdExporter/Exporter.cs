@@ -67,6 +67,8 @@ internal sealed class AssemblyReport
 internal static class Exporter
 {
     public const string FormatName = "winmd-ir";
+    public const int SchemaVersion = 2;
+    public const int FormatVersion = 2;
     public const int LastCliTableIndex = 44;
 
     // ECMA-335 table names for tables 0..44 and the portable-PDB debug tables 48..55.
@@ -222,6 +224,8 @@ internal static class Exporter
         using var w = new Utf8JsonWriter(fs, Json.IndentedOptions);
         w.WriteStartObject();
         w.WriteString("format", FormatName);
+        w.WriteNumber("schemaVersion", SchemaVersion);
+        w.WriteNumber("formatVersion", FormatVersion);
         w.WriteString("recordsFile", "records.jsonl");
         w.WritePropertyName("assemblies");
         w.WriteStartArray();

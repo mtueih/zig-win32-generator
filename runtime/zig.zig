@@ -21,30 +21,39 @@ pub const Guid = extern struct {
 
     /// Parse a `xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx` GUID string at comptime.
     pub fn initString(comptime str: []const u8) Guid {
-        var raw: [16]u8 = undefined;
-        var dst: usize = 0;
-        var i: usize = 0;
-        while (i < str.len and dst < 16) : (i += 1) {
-            if (str[i] == '-') continue;
-            const hi = hexVal(str[i]);
-            const lo = hexVal(str[i + 1]);
-            raw[dst] = (@as(u8, hi) << 4) | lo;
-            dst += 1;
-            i += 1;
-        }
-        return .{
-            .Data1 = std.mem.readInt(u32, raw[0..4], .big),
-            .Data2 = std.mem.readInt(u16, raw[4..6], .big),
-            .Data3 = std.mem.readInt(u16, raw[6..8], .big),
-            .Data4 = raw[8..16].*,
+        if (str.len != 36) @compileError("GUID must contain exactly 36 characters");
+        return comptime blk: {
+            if (str[8] != '-' or str[13] != '-' or str[18] != '-' or str[23] != '-')
+                @compileError("GUID hyphens must be at offsets 8, 13, 18, and 23");
+            var raw: [16]u8 = @splat(0);
+            var dst: usize = 0;
+            const groups = [_][]const u8{ str[0..8], str[9..13], str[14..18], str[19..23], str[24..36] };
+            for (groups) |group| {
+                for (group, 0..) |c, i| {
+                    const digit = hexVal(c) orelse @compileError("GUID contains a non-hexadecimal character");
+                    if (i % 2 == 0) {
+                        raw[dst] = @as(u8, digit) << 4;
+                    } else {
+                        raw[dst] |= digit;
+                        dst += 1;
+                    }
+                }
+            }
+            if (dst != 16) @compileError("GUID must contain exactly 32 hexadecimal digits");
+            break :blk .{
+                .Data1 = std.mem.readInt(u32, raw[0..4], .big),
+                .Data2 = std.mem.readInt(u16, raw[4..6], .big),
+                .Data3 = std.mem.readInt(u16, raw[6..8], .big),
+                .Data4 = raw[8..16].*,
+            };
         };
     }
 
-    fn hexVal(c: u8) u4 {
+    fn hexVal(c: u8) ?u4 {
         if (c >= '0' and c <= '9') return @intCast(c - '0');
         if (c >= 'a' and c <= 'f') return @intCast(c - 'a' + 10);
         if (c >= 'A' and c <= 'F') return @intCast(c - 'A' + 10);
-        @panic("invalid hex");
+        return null;
     }
 };
 
@@ -77,4 +86,11 @@ test {
     try std.testing.expectEqual(@as(u16, g.Data2), 0x4455);
     try std.testing.expectEqual(@as(u16, g.Data3), 0x6677);
     try std.testing.expectEqual(g.Data4, .{ 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff });
+}
+
+test "Guid accepts uppercase and zero GUIDs" {
+    const upper = Guid.initString("ABCDEF01-2345-6789-ABCD-EF0123456789");
+    try std.testing.expectEqual(@as(u32, 0xABCDEF01), upper.Data1);
+    const zero = Guid.initString("00000000-0000-0000-0000-000000000000");
+    try std.testing.expectEqualSlices(u8, &.{ 0, 0, 0, 0, 0, 0, 0, 0 }, &zero.Data4);
 }

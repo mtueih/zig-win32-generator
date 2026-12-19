@@ -110,9 +110,9 @@ internal sealed class EnumUnderlyingResolver
     private readonly Dictionary<string, PrimitiveTypeCode> _serializedEnumCache = new(StringComparer.Ordinal);
 
     /// <summary>
-    /// Named arguments whose declared type is an enum carry only the serialized enum type name in
-    /// the attribute blob. Resolve that name against the input winmds first, then against BCL
-    /// enums of the pinned runtime. The IR keeps the serialized type name as the enum's TypeNode.
+    /// Named arguments carry a serialized reflection name. Assembly-qualified names must match
+    /// an input identity exactly. Unqualified legacy names are accepted only for a unique input
+    /// TypeDef; neither form may fall back to assemblies loaded by this process.
     /// </summary>
     private PrimitiveTypeCode ResolveSerializedEnum(string serializedName)
     {
@@ -120,17 +120,16 @@ internal sealed class EnumUnderlyingResolver
         {
             return cached;
         }
-        string displayName = serializedName;
-        int comma = displayName.IndexOf(',');
-        if (comma >= 0)
-        {
-            displayName = displayName.Substring(0, comma).Trim();
-        }
+        SerializedIdentity identity = ParseSerializedIdentity(serializedName);
 
         var matches = new List<(OpenedAssembly Assembly, TypeDefinitionHandle Type)>();
         foreach (OpenedAssembly asm in _assemblies)
         {
-            if (TryFindTypeDefByName(asm, displayName, out TypeDefinitionHandle found))
+            if (identity.AssemblyName is not null && !InputMatchesIdentity(asm, identity))
+            {
+                continue;
+            }
+            if (TryFindTypeDefByName(asm, identity.TypeName, out TypeDefinitionHandle found))
             {
                 matches.Add((asm, found));
             }
@@ -152,14 +151,82 @@ internal sealed class EnumUnderlyingResolver
             return known;
         }
 
-        Type? runtimeType = ResolveRuntimeType(serializedName) ?? ResolveRuntimeType(displayName);
-        if (runtimeType is null || !runtimeType.IsEnum)
+        throw new ExporterException($"cannot resolve enum type name \"{serializedName}\": no exact input assembly/TypeDef identity matches");
+    }
+
+    private sealed record SerializedIdentity(string TypeName, string? AssemblyName, string? Version, string? Culture, string? PublicKeyToken);
+
+    private static SerializedIdentity ParseSerializedIdentity(string value)
+    {
+        string[] parts = SplitReflectionName(value);
+        if (parts.Length == 0 || parts[0].Length == 0)
         {
-            throw new ExporterException($"cannot resolve enum type name \"{serializedName}\" to an enum in the input assemblies or the runtime BCL");
+            throw new ExporterException($"malformed serialized enum type name \"{value}\"");
         }
-        PrimitiveTypeCode result = UnderlyingOfRuntimeEnum(runtimeType);
-        _serializedEnumCache[serializedName] = result;
-        return result;
+        if (parts.Length == 1)
+        {
+            return new SerializedIdentity(parts[0], null, null, null, null);
+        }
+        // The first assembly component is its simple name; it is not a key=value pair.
+        string name = parts[1];
+        string? version = null, culture = null, token = null;
+        for (int i = 2; i < parts.Length; i++)
+        {
+            int equals = parts[i].IndexOf('=');
+            if (equals <= 0) throw new ExporterException($"malformed serialized enum assembly identity \"{value}\"");
+            string key = parts[i][..equals].Trim();
+            string partValue = parts[i][(equals + 1)..].Trim();
+            switch (key.ToLowerInvariant())
+            {
+                case "version": version = partValue; break;
+                case "culture": culture = partValue == "neutral" ? "" : partValue; break;
+                case "publickeytoken": token = partValue == "null" ? "" : partValue.ToLowerInvariant(); break;
+                default: throw new ExporterException($"unsupported serialized enum identity property \"{key}\" in \"{value}\"");
+            }
+        }
+        return new SerializedIdentity(parts[0], name, version, culture, token);
+    }
+
+    private static string[] SplitReflectionName(string value)
+    {
+        var parts = new List<string>();
+        int start = 0, brackets = 0;
+        for (int i = 0; i < value.Length; i++)
+        {
+            if (value[i] == '[') brackets++;
+            else if (value[i] == ']') brackets--;
+            else if (value[i] == ',' && brackets == 0)
+            {
+                parts.Add(value[start..i].Trim());
+                start = i + 1;
+            }
+            if (brackets < 0) throw new ExporterException($"malformed serialized enum type name \"{value}\"");
+        }
+        if (brackets != 0) throw new ExporterException($"malformed serialized enum type name \"{value}\"");
+        parts.Add(value[start..].Trim());
+        return parts.ToArray();
+    }
+
+    private static bool InputMatchesIdentity(OpenedAssembly asm, SerializedIdentity id)
+    {
+        if (!asm.Identity.IsAssembly || !string.Equals(asm.Identity.Name, id.AssemblyName, StringComparison.OrdinalIgnoreCase)) return false;
+        if (id.Version is not null && !string.Equals(asm.Identity.Version, NormalizeVersion(id.Version), StringComparison.Ordinal)) return false;
+        if (id.Culture is not null && !string.Equals(asm.Identity.Culture, id.Culture, StringComparison.OrdinalIgnoreCase)) return false;
+        if (id.PublicKeyToken is not null && !string.Equals(asm.Identity.PublicKeyToken, id.PublicKeyToken, StringComparison.OrdinalIgnoreCase)) return false;
+        return true;
+    }
+
+    private static string NormalizeVersion(string value)
+    {
+        string[] parts = value.Split('.');
+        if (parts.Length is < 1 or > 4) throw new ExporterException($"malformed assembly version \"{value}\"");
+        var numbers = new int[4];
+        for (int i = 0; i < parts.Length; i++)
+        {
+            if (!ushort.TryParse(parts[i], out ushort n)) throw new ExporterException($"malformed assembly version \"{value}\"");
+            numbers[i] = n;
+        }
+        return $"{numbers[0]}.{numbers[1]}.{numbers[2]}.{numbers[3]}";
     }
 
     private bool TryFindTypeDefByName(OpenedAssembly asm, string fullName, out TypeDefinitionHandle handle)
@@ -222,63 +289,8 @@ internal sealed class EnumUnderlyingResolver
         throw new ExporterException($"type {DescribeTypeDef(reader, handle)} used as an enum in a custom attribute has no instance field named value__");
     }
 
-    private static Type? ResolveRuntimeType(string name)
-    {
-        Type? type = Type.GetType(name, throwOnError: false);
-        if (type is not null)
-        {
-            return type;
-        }
-        foreach (string asmName in new[] { "netstandard", "System.Runtime", "System.Runtime.Extensions", "System.Runtime.InteropServices", "mscorlib" })
-        {
-            try
-            {
-                type = Assembly.Load(new AssemblyName(asmName)).GetType(name, throwOnError: false);
-            }
-            catch
-            {
-                type = null;
-            }
-            if (type is not null)
-            {
-                return type;
-            }
-        }
-        foreach (Assembly loaded in AppDomain.CurrentDomain.GetAssemblies())
-        {
-            type = loaded.GetType(name, throwOnError: false);
-            if (type is not null)
-            {
-                return type;
-            }
-        }
-        return null;
-    }
-
-    private static PrimitiveTypeCode UnderlyingOfRuntimeEnum(Type type)
-    {
-        return Type.GetTypeCode(Enum.GetUnderlyingType(type)) switch
-        {
-            TypeCode.Boolean => PrimitiveTypeCode.Boolean,
-            TypeCode.Char => PrimitiveTypeCode.Char,
-            TypeCode.SByte => PrimitiveTypeCode.SByte,
-            TypeCode.Byte => PrimitiveTypeCode.Byte,
-            TypeCode.Int16 => PrimitiveTypeCode.Int16,
-            TypeCode.UInt16 => PrimitiveTypeCode.UInt16,
-            TypeCode.Int32 => PrimitiveTypeCode.Int32,
-            TypeCode.UInt32 => PrimitiveTypeCode.UInt32,
-            TypeCode.Int64 => PrimitiveTypeCode.Int64,
-            TypeCode.UInt64 => PrimitiveTypeCode.UInt64,
-            _ => throw new ExporterException($"external enum {type.FullName} has unsupported underlying type {Enum.GetUnderlyingType(type).Name}"),
-        };
-    }
-
     /// <summary>
-    /// Some winmd custom attributes reference enums from the base class library (for example
-    /// System.Runtime.InteropServices.CallingConvention through a netstandard AssemblyRef). Those
-    /// assemblies are not part of the metadata manifest, so the enum width is obtained from the
-    /// pinned .NET runtime's BCL definitions. Only the underlying primitive width is used; the IR
-    /// still preserves the original TypeRef/AssemblyRef handles.
+    /// Closed, audited BCL enum identities. No runtime assembly loading is permitted.
     /// </summary>
     private bool TryGetExternalEnumUnderlying(OpenedAssembly current, TypeReferenceHandle handle, out PrimitiveTypeCode underlying)
     {
@@ -318,57 +330,35 @@ internal sealed class EnumUnderlyingResolver
         }
 
         string fullName = string.Join("+", names);
-        Type? type = Type.GetType(fullName, throwOnError: false);
-        if (type is null)
+        TypeReference rootRef = current.Reader.GetTypeReference(root);
+        AssemblyReference identityRef = current.Reader.GetAssemblyReference((AssemblyReferenceHandle)rootRef.ResolutionScope);
+        string identityName = AssemblyLoader.Str(current.Reader, identityRef.Name);
+        string identityVersion = AssemblyLoader.FormatVersion(identityRef.Version);
+        string identityCulture = AssemblyLoader.Str(current.Reader, identityRef.Culture);
+        byte[] identityRaw = AssemblyLoader.BlobBytes(current.Reader, identityRef.PublicKeyOrToken);
+        string identityToken = ((int)identityRef.Flags & FlagPublicKey) != 0
+            ? AssemblyLoader.ComputePublicKeyToken(identityRaw) : AssemblyLoader.Hex(identityRaw);
+        foreach (ExternalEnum entry in ExternalEnums)
         {
-            foreach (string asmName in new[] { "netstandard", "System.Runtime", "System.Runtime.Extensions", "System.Runtime.InteropServices", "mscorlib" })
+            if (entry.TypeName == fullName && entry.AssemblyName == identityName && entry.Version == identityVersion &&
+                entry.Culture == identityCulture && entry.Token == identityToken)
             {
-                try
-                {
-                    type = Assembly.Load(new AssemblyName(asmName)).GetType(fullName, throwOnError: false);
-                }
-                catch
-                {
-                    type = null;
-                }
-                if (type is not null)
-                {
-                    break;
-                }
+                underlying = entry.Underlying;
+                return true;
             }
         }
-        if (type is null)
-        {
-            // Last resort: scan assemblies already loaded in this process.
-            foreach (Assembly loaded in AppDomain.CurrentDomain.GetAssemblies())
-            {
-                type = loaded.GetType(fullName, throwOnError: false);
-                if (type is not null)
-                {
-                    break;
-                }
-            }
-        }
-        if (type is null || !type.IsEnum)
-        {
-            return false;
-        }
-        underlying = Type.GetTypeCode(Enum.GetUnderlyingType(type)) switch
-        {
-            TypeCode.Boolean => PrimitiveTypeCode.Boolean,
-            TypeCode.Char => PrimitiveTypeCode.Char,
-            TypeCode.SByte => PrimitiveTypeCode.SByte,
-            TypeCode.Byte => PrimitiveTypeCode.Byte,
-            TypeCode.Int16 => PrimitiveTypeCode.Int16,
-            TypeCode.UInt16 => PrimitiveTypeCode.UInt16,
-            TypeCode.Int32 => PrimitiveTypeCode.Int32,
-            TypeCode.UInt32 => PrimitiveTypeCode.UInt32,
-            TypeCode.Int64 => PrimitiveTypeCode.Int64,
-            TypeCode.UInt64 => PrimitiveTypeCode.UInt64,
-            _ => throw new ExporterException($"external enum {fullName} has unsupported underlying type {Enum.GetUnderlyingType(type).Name}"),
-        };
-        return true;
+        throw new ExporterException($"external enum {fullName} from {identityName}|{identityVersion}|{identityCulture}|{identityToken} is not in the audited BCL enum whitelist");
     }
+
+    private sealed record ExternalEnum(string TypeName, string AssemblyName, string Version, string Culture, string Token, PrimitiveTypeCode Underlying);
+    private static readonly ExternalEnum[] ExternalEnums =
+    {
+        new("System.Runtime.InteropServices.CallingConvention", "netstandard", "2.1.0.0", "", "cc7b13ffcd2ddd51", PrimitiveTypeCode.Int32),
+        new("System.Runtime.InteropServices.CharSet", "netstandard", "2.1.0.0", "", "cc7b13ffcd2ddd51", PrimitiveTypeCode.Int32),
+        new("System.Runtime.InteropServices.LayoutKind", "netstandard", "2.1.0.0", "", "cc7b13ffcd2ddd51", PrimitiveTypeCode.Int32),
+        new("System.Runtime.InteropServices.UnmanagedType", "netstandard", "2.1.0.0", "", "cc7b13ffcd2ddd51", PrimitiveTypeCode.Int32),
+        new("System.AttributeTargets", "netstandard", "2.1.0.0", "", "cc7b13ffcd2ddd51", PrimitiveTypeCode.Int32),
+    };
 
     private bool TryBuildTypeRefName(OpenedAssembly current, TypeReferenceHandle handle, List<string> names, HashSet<(int, int)> visited)
     {
@@ -583,8 +573,17 @@ internal sealed class AttributeTypeProvider : ICustomAttributeTypeProvider<TypeN
     public TypeNode GetTypeFromDefinition(MetadataReader reader, TypeDefinitionHandle handle, byte rawTypeKind) =>
         new NamedNode("typedef", handle, rawTypeKind);
 
-    public TypeNode GetTypeFromReference(MetadataReader reader, TypeReferenceHandle handle, byte rawTypeKind) =>
-        new NamedNode("typeref", handle, rawTypeKind);
+    public TypeNode GetTypeFromReference(MetadataReader reader, TypeReferenceHandle handle, byte rawTypeKind)
+    {
+        TypeReference tr = reader.GetTypeReference(handle);
+        if (AssemblyLoader.Str(reader, tr.Namespace) == "System" &&
+            AssemblyLoader.Str(reader, tr.Name) == "Type" &&
+            tr.ResolutionScope.Kind is HandleKind.AssemblyReference or HandleKind.ModuleDefinition)
+        {
+            return new SystemTypeNode();
+        }
+        return new NamedNode("typeref", handle, rawTypeKind);
+    }
 
     public TypeNode GetSZArrayType(TypeNode elementType) => new WrapperNode("szarray", elementType);
 

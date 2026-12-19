@@ -199,11 +199,18 @@ try {
     Invoke-TestCase 'Test-Abi: package root, alias expansion, cleanup' {
         $root = Join-Path $TestRoot 'abi-ok'
         $dump = New-AbiFixture -Root $root -FactLines $happyFacts
+        $report = Join-Path $root 'reports/abi.json'
         $before = @(Get-AbiTempDirs)
         $r = Invoke-TestScript -Script 'Test-Abi.ps1' -Arguments @(
-            '-BindingsDir', $root, '-AbiDumpPath', $dump, '-Targets', 'x86_64-windows-gnu')
+            '-BindingsDir', $root, '-AbiDumpPath', $dump, '-Targets', 'x86_64-windows-gnu', '-ReportPath', $report)
         Assert-True -Condition ($r.ExitCode -eq 0) -Message "expected exit 0, got $($r.ExitCode)`n$($r.Output)"
         Assert-Match -Text $r.Output -Pattern 'ABI OK x86_64-windows-gnu: 6 layout facts match the Windows SDK headers' -Message 'missing ABI OK summary'
+        Assert-True -Condition (Test-Path -LiteralPath $report -PathType Leaf) -Message 'ABI coverage report was not written'
+        $coverage = Get-Content -LiteralPath $report -Raw | ConvertFrom-Json
+        Assert-True -Condition ($coverage.schema -eq 'win32zig-abi-coverage-v1') -Message 'unexpected ABI coverage schema'
+        foreach ($field in @('versions', 'macros', 'categories', 'targets', 'uncovered')) {
+            Assert-True -Condition ($null -ne $coverage.PSObject.Properties[$field]) -Message "ABI coverage report missing $field"
+        }
         Assert-AbiClean -BindingsRoot (Join-Path $root 'src') -BeforeTempDirs $before
     }
 
