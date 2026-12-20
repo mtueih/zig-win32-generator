@@ -18,6 +18,19 @@ function Assert-Condition {
     if (-not $Condition) { [void]$failures.Add($Message) }
 }
 
+function Assert-SelfTestAfterPipeline {
+    param([string]$Text, [string]$Name)
+    $pipeline = 'tools/Invoke-Tests.ps1 -Determinism'
+    $selfTest = 'dotnet run --project exporter/WinmdExporter -c Release -- --self-test'
+    $pipelineMatches = [regex]::Matches($Text, [regex]::Escape($pipeline))
+    $selfTestMatches = [regex]::Matches($Text, [regex]::Escape($selfTest))
+    Assert-Condition ($pipelineMatches.Count -eq 1) "$Name must run the full pipeline exactly once"
+    Assert-Condition ($selfTestMatches.Count -eq 1) "$Name must run exporter self-tests exactly once"
+    if ($pipelineMatches.Count -eq 1 -and $selfTestMatches.Count -eq 1) {
+        Assert-Condition ($selfTestMatches[0].Index -gt $pipelineMatches[0].Index) "$Name must run exporter self-tests after the full pipeline generates the real WinMD manifest"
+    }
+}
+
 $expectedPins = @{
     'actions/checkout' = '3d3c42e5aac5ba805825da76410c181273ba90b1'
     'actions/setup-dotnet' = '0f4a354dd5547a28c70b7853dbd95d5b67886e73'
@@ -47,7 +60,7 @@ foreach ($file in Get-ChildItem -LiteralPath $workflowDir -Filter '*.yml' -File)
 
 $verify = Get-Content -LiteralPath (Join-Path $workflowDir 'verify.yml') -Raw
 Assert-Condition ($verify -match '(?m)^\s+verify:\s*\r?\n\s+name: verify\s*\r?\n') 'independent required check must have stable job name verify'
-Assert-Condition ($verify -match 'dotnet run --project exporter/WinmdExporter -c Release -- --self-test') 'verify must run Release exporter self-tests'
+Assert-SelfTestAfterPipeline -Text $verify -Name 'verify'
 Assert-Condition ($verify.Contains('tools/tests/Test-PsTools.ps1') -and $verify.Contains('tools/tests/Invoke-VerifyToolTests.ps1')) 'verify must run both PowerShell test suites'
 Assert-Condition ($verify.Contains('tools/Invoke-Tests.ps1 -Determinism')) 'verify must run full pipeline/determinism/ABI/runtime suite'
 Assert-Condition ($verify -match "cancel-in-progress:\s*\$\{\{ github.event_name == 'pull_request' \}\}") 'required main checks must not be cancelled by a later push'
@@ -105,6 +118,8 @@ foreach ($name in @('win32metadata-update.yml', 'zig-update.yml')) {
     Assert-Condition ($text.Contains('CANDIDATE_SHA`:refs/heads/')) "${name}: push must bind the recorded candidate SHA"
     Assert-Condition ($text.Contains('independent verify check') -and $text.Contains('human')) "${name}: PR must require independent verification and human review"
     Assert-Condition ($text.Contains('tools/Invoke-Tests.ps1 -Determinism')) "${name}: local candidate verification must remain complete"
+    Assert-SelfTestAfterPipeline -Text $text -Name $name
+    Assert-Condition ($text.Contains('dotnet-version: ${{ steps.lock.outputs.dotnet_sdk_version }}') -and -not ($text -match "dotnet-version:\s*'10\.0\.x'")) "${name}: must use the locked .NET SDK version, not a floating 10.0.x"
 }
 
 $dependabot = Get-Content -LiteralPath (Join-Path $repoRoot '.github/dependabot.yml') -Raw

@@ -74,5 +74,16 @@ authoritative for semantic checks. The `Test-CiGovernance.ps1` static policy
 asserts that the IR schema test stays wired into `verify.yml` and that `verify.yml`
 uses the locked .NET SDK version rather than a floating `10.0.x`.
 
+The exporter Release self-test includes real WinMD integration and determinism
+checks. It requires `zig-out/winmd/assemblies.json`, which the full
+`tools/Invoke-Tests.ps1 -Determinism` pipeline generates. Accordingly, `verify`
+and both dependency-update workflows run the exporter self-test only after that
+pipeline completes; their candidate verification still runs the full pipeline
+once, avoiding duplicate expensive generation and validation. All three
+workflows install the .NET SDK version from `lock.json` through the
+`read-lock` step, including both update workflows. The static CI governance test
+checks this step ordering and rejects floating .NET SDK versions in the update
+workflows.
+
 See `.github/RELEASE.md` for the concrete, checkable release process and the
 branch-protection configuration an administrator must apply.

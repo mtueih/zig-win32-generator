@@ -30,7 +30,7 @@ jobs:
         uses: ./.github/actions/read-lock
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
-          dotnet-version: '10.0.x'
+          dotnet-version: ${{ steps.lock.outputs.dotnet_sdk_version }}
       - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
         with:
           version: ${{ steps.lock.outputs.zig_version }}
@@ -83,14 +83,14 @@ jobs:
         if: steps.check.outputs.updateAvailable == 'true'
         shell: pwsh
         run: |
-          dotnet run --project exporter/WinmdExporter -c Release -- --self-test
-          if ($LASTEXITCODE -ne 0) { throw 'exporter self-tests failed' }
           pwsh -NoProfile -File tools/tests/Test-PsTools.ps1
           if ($LASTEXITCODE -ne 0) { throw 'PowerShell tool tests failed' }
           pwsh -NoProfile -File tools/tests/Invoke-VerifyToolTests.ps1
           if ($LASTEXITCODE -ne 0) { throw 'verification tool tests failed' }
           pwsh -NoProfile -File tools/Invoke-Tests.ps1 -Determinism
           if ($LASTEXITCODE -ne 0) { throw 'candidate verification failed' }
+          dotnet run --project exporter/WinmdExporter -c Release -- --self-test
+          if ($LASTEXITCODE -ne 0) { throw 'exporter self-tests failed' }
       - name: Classify API changes
         id: api
         if: steps.check.outputs.updateAvailable == 'true'

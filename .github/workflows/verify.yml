@@ -40,9 +40,6 @@ jobs:
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
-      - name: Exporter Release self-tests
-        shell: pwsh
-        run: dotnet run --project exporter/WinmdExporter -c Release -- --self-test
       - name: PowerShell tool tests
         shell: pwsh
         env:
@@ -68,6 +65,9 @@ jobs:
         run: |
           pwsh -NoProfile -File tools/Invoke-Tests.ps1 -Determinism
           if ($LASTEXITCODE -ne 0) { throw 'full verification failed' }
+      - name: Exporter Release self-tests
+        shell: pwsh
+        run: dotnet run --project exporter/WinmdExporter -c Release -- --self-test
       - name: Assert generated package pins the exact locked Zig version
         shell: pwsh
         run: |
