@@ -1,7 +1,11 @@
 #!/usr/bin/env pwsh
 # SPDX-License-Identifier: ISC
 [CmdletBinding()]
-param()
+param(
+    # Skips the online resolution of the pinned action SHAs. Used by the
+    # offline tool tests, where the network is not available.
+    [switch]$SkipPinResolution
+)
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -20,7 +24,7 @@ $expectedPins = @{
     'mlugg/setup-zig' = 'd1434d08867e3ee9daa34448df10607b98908d29'
     'actions/cache' = '55cc8345863c7cc4c66a329aec7e433d2d1c52a9'
     'actions/upload-artifact' = 'cf430e030ddbb5b0abf93d22962f4752f3646cd9'
-    'actions/setup-python' = '42375524e23c412d93fb67b49958b491f2d45f13'
+    'actions/setup-python' = '6d4fd22b20465ccc0f7354476588e8df7c9ca0e0'
 }
 
 foreach ($file in Get-ChildItem -LiteralPath $workflowDir -Filter '*.yml' -File) {
@@ -48,9 +52,49 @@ Assert-Condition ($verify.Contains('tools/tests/Test-PsTools.ps1') -and $verify.
 Assert-Condition ($verify.Contains('tools/Invoke-Tests.ps1 -Determinism')) 'verify must run full pipeline/determinism/ABI/runtime suite'
 Assert-Condition ($verify -match "cancel-in-progress:\s*\$\{\{ github.event_name == 'pull_request' \}\}") 'required main checks must not be cancelled by a later push'
 Assert-Condition ($verify.Contains('tools/tests/Test-IrSchema.ps1')) 'verify must run the IR v2 schema test so the schema contract cannot silently rot'
-Assert-Condition ($verify.Contains('WIN32ZIG_PYTHON') -and $verify.Contains('actions/setup-python@42375524e23c412d93fb67b49958b491f2d45f13')) 'verify must pin the Python interpreter used by the IR schema test and expose it as WIN32ZIG_PYTHON'
+Assert-Condition ($verify.Contains('WIN32ZIG_PYTHON') -and $verify.Contains('actions/setup-python@' + $expectedPins['actions/setup-python'])) 'verify must pin the Python interpreter used by the IR schema test and expose it as WIN32ZIG_PYTHON'
 Assert-Condition ($verify.Contains('dotnet-version: ${{ steps.lock.outputs.dotnet_sdk_version }}') -and -not ($verify -match "dotnet-version:\s*'10\.0\.x'")) 'verify must use the locked .NET SDK version, not a floating 10.0.x'
 Assert-Condition ($verify.Contains('tools/tests/Test-PackageZigPin.ps1')) 'verify must assert the generated package pins the exact locked Zig version'
+
+foreach ($name in $expectedPins.Keys) {
+    $sha = $expectedPins[$name]
+    Assert-Condition ($sha -match '^[0-9a-f]{40}$') "pinned SHA for $name is not a full 40-character commit SHA: '$sha'"
+}
+
+if (-not $SkipPinResolution) {
+    # A SHA that does not exist breaks the workflow before it runs a single
+    # step, so the failure looks like a setup error rather than a policy
+    # violation. The pins are therefore resolved against GitHub when the
+    # network allows it.
+    foreach ($name in $expectedPins.Keys) {
+        $sha = $expectedPins[$name]
+        $url = "https://api.github.com/repos/$name/commits/$sha"
+        try {
+            $response = Invoke-RestMethod -Uri $url -Headers @{ 'User-Agent' = 'zig-win32-generator-ci-governance' } -TimeoutSec 30 -ErrorAction Stop
+            Assert-Condition ($response.sha -ceq $sha) "pinned SHA for $name does not resolve to itself on GitHub"
+        } catch {
+            $status = $null
+            if ($_.Exception.PSObject.Properties['Response'] -and $null -ne $_.Exception.Response) {
+                $status = [int]$_.Exception.Response.StatusCode
+            }
+            if ($status -eq 404 -or $status -eq 422) {
+                # The commit does not exist. GitHub answers 422 for an
+                # unparsable object id and 404 for an unknown repository or
+                # commit; both mean the pin cannot be resolved. GitHub cannot
+                # resolve the action at run time either, and the workflow
+                # fails in its setup step, which looks like an infrastructure
+                # error rather than a policy violation. This has to fail here
+                # instead.
+                [void]$failures.Add("pinned SHA for $name does not exist on GitHub: $sha")
+            } else {
+                # A network failure must not fail the policy check: the
+                # workflow cannot run without the network either, and the CI
+                # job that would use the pin is what reports a bad one.
+                Write-Host "note: could not resolve the pin for $name online ($($_.Exception.Message))"
+            }
+        }
+    }
+}
 
 foreach ($name in @('win32metadata-update.yml', 'zig-update.yml')) {
     $text = Get-Content -LiteralPath (Join-Path $workflowDir $name) -Raw

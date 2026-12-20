@@ -37,7 +37,7 @@ jobs:
           key: win32metadata-${{ steps.lock.outputs.win32metadata_version }}-${{ steps.lock.outputs.win32metadata_nupkg_sha256 }}
       - name: Setup Python for IR schema tests
         id: python
-        uses: actions/setup-python@42375524e23c412d93fb67b49958b491f2d45f13 # v5.4.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
       - name: Exporter Release self-tests
