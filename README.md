@@ -213,3 +213,9 @@ release workflow, and a runbook cannot silently grant itself write permissions.
 ## 7. License
 
 ISC. See [LICENSE](LICENSE). Generated packages include this license and the [third-party notices](THIRD-PARTY-NOTICES.md) for the upstream metadata they are derived from.
+
+This project is a community project. It is not affiliated with, endorsed by, or
+supported by Microsoft. Win32, Windows, and the metadata it derives from are
+trademarks of Microsoft Corporation. The generated bindings are a mechanical
+projection of publicly published metadata; no Microsoft source code is
+included, and the generated output has not been reviewed by Microsoft.

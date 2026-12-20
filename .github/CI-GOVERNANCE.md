@@ -10,7 +10,9 @@ A repository administrator must configure branch protection (or an equivalent
 ruleset) for `main` before relying on these workflows:
 
 - Require a pull request and at least one human approval; dismiss stale approvals
-  when the head SHA changes. Require code-owner review if CODEOWNERS is added.
+  when the head SHA changes. Require code-owner review: `CODEOWNERS` is present
+  and assigns `src/`, `exporter/`, `tools/`, and `.github/workflows/` to the
+  maintainer.
 - Require the **`verify`** check from `.github/workflows/verify.yml`, with branches
   up to date before merging. This is the independent check on the candidate PR's
   exact head commit, not the update job's local verification result.

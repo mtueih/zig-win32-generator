@@ -168,3 +168,8 @@ pwsh -NoProfile -File tools/tests/Test-PackageZigPin.ps1
 ## 7. 许可证
 
 ISC，见 [LICENSE](LICENSE)。生成的 package 包含该许可证。
+
+本项目是社区项目，与 Microsoft 无隶属、背书或支持关系。Win32、Windows
+及其派生元数据是 Microsoft Corporation 的商标。生成的绑定是对公开发布的
+元数据的机械投影，不包含任何 Microsoft 源代码，生成结果也未经 Microsoft
+审查。

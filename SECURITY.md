@@ -6,9 +6,11 @@ Please report security problems through the repository's private security adviso
 channel — **GitHub Private vulnerability reporting** (*Security* → *Report a
 vulnerability*). This opens a private thread that only the maintainers can read.
 
-If private vulnerability reporting is **not** enabled for this repository, open an
-issue that is visible only to maintainers, or contact a maintainer directly through
-the repository owner's GitHub profile.
+If private vulnerability reporting is **not** enabled for this repository, contact a
+maintainer directly through the repository owner's GitHub profile. Do **not** open a
+public issue as a fallback: a public report gives an attacker a head start, and a
+repository without private reporting enabled has no issue visibility setting that
+makes an issue "visible only to maintainers".
 
 **Do not disclose exploitable details in a public issue.** A public report gives an
 attacker a head start and withdraws the option of a coordinated fix. If you have
