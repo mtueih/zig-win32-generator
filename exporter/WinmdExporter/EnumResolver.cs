@@ -356,6 +356,85 @@ internal sealed class EnumUnderlyingResolver
         new("System.AttributeTargets", "netstandard", "2.1.0.0", "", "cc7b13ffcd2ddd51", PrimitiveTypeCode.Int32),
     };
 
+    /// <summary>
+    /// Audited core-library assembly simple names that own the real System.Type contract type.
+    /// A TypeRef named System.Type resolving through any other assembly is an ordinary type.
+    /// </summary>
+    private static readonly string[] CoreLibraryNames =
+    {
+        "mscorlib",
+        "netstandard",
+        "System.Runtime",
+        "System.Private.CoreLib",
+        "System.Private.Uri",
+    };
+
+    /// <summary>
+    /// Public key tokens carried by those names in audited inputs. Comparison reuses
+    /// <see cref="AssemblyIdentityMatcher.PublicKeyTokenMatches"/>; an unsigned reference passes.
+    /// </summary>
+    private static readonly string[] CoreLibraryTokens =
+    {
+        "cc7b13ffcd2ddd51", // netstandard contract family
+        "b77a5c561934e089",    // mscorlib / System.Runtime ECMA key family
+        "b03f5f7f11d50a3a",    // Microsoft key family (System.Runtime facades)
+        "7cec85d7bea7798e",    // System.Private.CoreLib / System.Private.Uri family
+    };
+
+    /// <summary>True when the simple name is one of the audited core-library names.</summary>
+    internal static bool IsCoreLibrarySimpleName(string? name)
+    {
+        foreach (string allowed in CoreLibraryNames)
+        {
+            if (AssemblyIdentityMatcher.NameMatches(allowed, name))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /// <summary>True when the token is absent (unsigned) or one of the audited core-library tokens.</summary>
+    internal static bool IsCoreLibraryToken(string? token)
+    {
+        string normalized = token ?? "";
+        if (normalized.Length == 0)
+        {
+            return true;
+        }
+        foreach (string allowed in CoreLibraryTokens)
+        {
+            if (AssemblyIdentityMatcher.PublicKeyTokenMatches(normalized, allowed))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// True only when the AssemblyRef a TypeRef resolves through carries an audited core-library
+    /// identity (name and public key token). Version and culture stay "any" because facade
+    /// contracts carry them differently; every comparison reuses the shared matcher rule set.
+    /// </summary>
+    internal static bool IsCoreLibraryReference(MetadataReader reader, AssemblyReferenceHandle handle)
+    {
+        if (handle.IsNil)
+        {
+            return false;
+        }
+        AssemblyReference ar = reader.GetAssemblyReference(handle);
+        if (!IsCoreLibrarySimpleName(AssemblyLoader.Str(reader, ar.Name)))
+        {
+            return false;
+        }
+        byte[] raw = AssemblyLoader.BlobBytes(reader, ar.PublicKeyOrToken);
+        string token = ((int)ar.Flags & FlagPublicKey) != 0
+            ? AssemblyLoader.ComputePublicKeyToken(raw)
+            : AssemblyLoader.Hex(raw);
+        return IsCoreLibraryToken(token);
+    }
+
     private bool TryBuildTypeRefName(OpenedAssembly current, TypeReferenceHandle handle, List<string> names, HashSet<(int, int)> visited)
     {
         if (!visited.Add((current.Index, MetadataTokens.GetRowNumber(handle))))
@@ -568,7 +647,7 @@ internal sealed class AttributeTypeProvider : ICustomAttributeTypeProvider<TypeN
         TypeReference tr = reader.GetTypeReference(handle);
         if (AssemblyLoader.Str(reader, tr.Namespace) == "System" &&
             AssemblyLoader.Str(reader, tr.Name) == "Type" &&
-            tr.ResolutionScope.Kind is HandleKind.AssemblyReference or HandleKind.ModuleDefinition)
+            IsSystemTypeScope(reader, tr.ResolutionScope))
         {
             return new SystemTypeNode();
         }
@@ -579,32 +658,59 @@ internal sealed class AttributeTypeProvider : ICustomAttributeTypeProvider<TypeN
 
     public TypeNode GetSystemType() => new SystemTypeNode();
 
+    /// <summary>
+    /// The System.Type identity is an audited whitelist, not a namespace/name pair alone: the
+    /// TypeRef's resolution scope must be the module itself or an AssemblyRef whose identity is
+    /// one of the audited core libraries (mscorlib / netstandard / System.Runtime /
+    /// System.Private.CoreLib / System.Private.Uri, compared through AssemblyIdentityMatcher).
+    /// A same-named TypeRef resolving through any other assembly stays a plain NamedNode.
+    /// </summary>
+    private static bool IsSystemTypeScope(MetadataReader reader, EntityHandle resolutionScope)
+    {
+        if (resolutionScope.IsNil)
+        {
+            return false;
+        }
+        switch (resolutionScope.Kind)
+        {
+            case HandleKind.ModuleDefinition:
+                return true;
+            case HandleKind.AssemblyReference:
+                return EnumUnderlyingResolver.IsCoreLibraryReference(reader, (AssemblyReferenceHandle)resolutionScope);
+            default:
+                return false;
+        }
+    }
+
+    /// <summary>
+    /// System.Type membership for already-decoded nodes uses the same audited identity: the
+    /// namespace/name pair alone never decides, because win32metadata contains same-named
+    /// TypeRefs that resolve to different AssemblyRefs.
+    /// </summary>
     public bool IsSystemType(TypeNode type)
     {
         if (type is SystemTypeNode)
         {
             return true;
         }
-        if (type is NamedNode { Kind: "typedef" or "typeref" } named)
+        if (type is not NamedNode { Kind: "typedef" or "typeref" } named)
         {
-            MetadataReader reader = _current.Reader;
-            string ns;
-            string name;
-            if (named.Kind == "typedef")
-            {
-                TypeDefinition td = reader.GetTypeDefinition((TypeDefinitionHandle)named.Handle);
-                ns = AssemblyLoader.Str(reader, td.Namespace);
-                name = AssemblyLoader.Str(reader, td.Name);
-            }
-            else
-            {
-                TypeReference tr = reader.GetTypeReference((TypeReferenceHandle)named.Handle);
-                ns = AssemblyLoader.Str(reader, tr.Namespace);
-                name = AssemblyLoader.Str(reader, tr.Name);
-            }
-            return ns == "System" && name == "Type";
+            return false;
         }
-        return false;
+        MetadataReader reader = _current.Reader;
+        if (named.Kind == "typedef")
+        {
+            TypeDefinition td = reader.GetTypeDefinition((TypeDefinitionHandle)named.Handle);
+            return AssemblyLoader.Str(reader, td.Namespace) == "System" &&
+                AssemblyLoader.Str(reader, td.Name) == "Type";
+        }
+        TypeReference tr = reader.GetTypeReference((TypeReferenceHandle)named.Handle);
+        if (AssemblyLoader.Str(reader, tr.Namespace) != "System" ||
+            AssemblyLoader.Str(reader, tr.Name) != "Type")
+        {
+            return false;
+        }
+        return IsSystemTypeScope(reader, tr.ResolutionScope);
     }
 
     public TypeNode GetTypeFromSerializedName(string name) => new SerializedTypeNameNode(name);

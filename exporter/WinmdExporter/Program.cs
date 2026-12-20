@@ -15,6 +15,7 @@ internal static class Program
         {
             string? manifest = null;
             string? outDir = null;
+            string? selfTestRealManifest = null;
             bool selfTest = false;
             bool help = false;
 
@@ -42,6 +43,14 @@ internal static class Program
                     case "--self-test":
                         selfTest = true;
                         break;
+                    case "--self-test-real-manifest":
+                        if (i + 1 >= args.Length)
+                        {
+                            Console.Error.WriteLine("error: --self-test-real-manifest requires a path argument");
+                            return 2;
+                        }
+                        selfTestRealManifest = args[++i];
+                        break;
                     case "--help":
                     case "-h":
                         help = true;
@@ -66,7 +75,7 @@ internal static class Program
                     Console.Error.WriteLine("error: --self-test cannot be combined with --manifest/--out");
                     return 2;
                 }
-                return SelfTests.RunAll();
+                return SelfTests.RunAll(selfTestRealManifest);
             }
 
             if (manifest is null || outDir is null)
@@ -102,6 +111,7 @@ internal static class Program
         writer.WriteLine("Usage:");
         writer.WriteLine("  WinmdExporter --manifest <assemblies.json> --out <ir-dir>");
         writer.WriteLine("  WinmdExporter --self-test");
+        writer.WriteLine("  WinmdExporter --self-test --self-test-real-manifest <assemblies.json>");
         writer.WriteLine("  WinmdExporter --help");
         writer.WriteLine();
         writer.WriteLine("Exports winmd metadata to deterministic JSON Lines IR (manifest.json + records.jsonl).");

@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: ISC
 using System.Reflection.Metadata;
+using System.Reflection.Metadata.Ecma335;
+using System.Reflection.PortableExecutable;
 using System.Text.Json;
 
 namespace WinmdExporter;
@@ -17,7 +19,7 @@ internal static class SelfTests
         public required List<JsonElement> Records { get; init; }
     }
 
-    public static int RunAll()
+    public static int RunAll(string? explicitRealManifest)
     {
         string root = Path.Combine(FindRepoRoot(), "zig-out", "selftest-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);
@@ -27,7 +29,7 @@ internal static class SelfTests
             RunFailureTests(root);
             RunManifestPathTests(root);
             RunIdentityMatcherTests();
-            RunRealManifestTest(root);
+            RunRealManifestTest(root, explicitRealManifest);
             Console.Out.WriteLine($"self-test: {_checks} checks passed");
             return 0;
         }
@@ -68,6 +70,7 @@ internal static class SelfTests
         string outDir = Path.Combine(root, "ir");
         Exporter.Export(manifest, outDir);
         Ir ir = LoadIr(outDir);
+        TestNonCoreSystemTypeReference(Path.Combine(fixtures, TestFixtures.AlphaFile));
 
         // Manifest shape, deterministic assembly order and exact per-table row accounting.
         Eq("winmd-ir", Str(ir.Manifest, "format"), "manifest format");
@@ -484,6 +487,43 @@ internal static class SelfTests
         Eq(0, code, "nested relative path loads: " + err);
     }
 
+    private static void TestNonCoreSystemTypeReference(string path)
+    {
+        using var stream = File.OpenRead(path);
+        long declaredSize = stream.Length;
+        using var pe = new PEReader(stream, PEStreamOptions.PrefetchMetadata | PEStreamOptions.LeaveOpen);
+        MetadataReader reader = pe.GetMetadataReader();
+        var identity = new AssemblyIdentity(true, "Test.Alpha", "1.2.3.4", "", "", "", 0, 0,
+            TestFixtures.AlphaFile, 0, "", "", "");
+        var input = new InputAssembly
+        {
+            ManifestPath = "self-test",
+            RelativePath = TestFixtures.AlphaFile,
+            ResolvedPath = path,
+            DeclaredSize = declaredSize,
+            DeclaredSha256 = "",
+        };
+        using var opened = new OpenedAssembly
+        {
+            Index = 0,
+            Input = input,
+            Stream = stream,
+            Pe = pe,
+            Reader = reader,
+            Identity = identity,
+            IdentityKey = "Test.Alpha|1.2.3.4|neutral|",
+            SortKey = "Test.Alpha",
+            Label = "self-test",
+        };
+        // The metadata fixture deliberately gives this same-name TypeRef a non-core Test.Beta
+        // scope. Its AssemblyRef uses a non-whitelisted identity and must not become SystemType.
+        var provider = new AttributeTypeProvider(opened, new EnumUnderlyingResolver(new[] { opened }));
+        TypeReferenceHandle handle = MetadataTokens.TypeReferenceHandle(TestFixtures.TR_NonCoreSystemType);
+        TypeNode node = provider.GetTypeFromReference(reader, handle, 0);
+        Check(node is NamedNode { Kind: "typeref" }, "System.Type name in a non-core AssemblyRef remains a TypeRef");
+        Check(!provider.IsSystemType(node), "System.Type from a non-core AssemblyRef is not SystemTypeNode");
+    }
+
     private static void RunIdentityMatcherTests()
     {
         // Version normalization: absent == 0.0.0.0, partial text expands, garbage yields null.
@@ -532,14 +572,19 @@ internal static class SelfTests
         Eq("0.0.0.0", AssemblyLoader.FormatVersion(new Version(0, 0, 0, 0)), "FormatVersion(0.0.0.0) is 0.0.0.0");
     }
 
-    private static void RunRealManifestTest(string root)
+    private static void RunRealManifestTest(string root, string? explicitManifest)
     {
-        string? manifest = FindRealManifest();
+        string? manifest = explicitManifest is null ? FindRepoRealManifest() : Path.GetFullPath(explicitManifest);
         if (manifest is null)
         {
-            Console.Out.WriteLine("self-test: real 71.0.52 manifest not found; skipped real export check");
+            Console.Out.WriteLine("self-test: real manifest test NOT RUN (no --self-test-real-manifest was provided)");
             return;
         }
+        if (!File.Exists(manifest))
+        {
+            throw new ExporterException($"self-test: explicitly supplied real manifest not found: {manifest}");
+        }
+        Console.Out.WriteLine($"self-test: real manifest test EXECUTED ({manifest})");
         string outDir = Path.Combine(root, "real-ir");
         List<AssemblyReport> reports = Exporter.Export(manifest, outDir);
         Eq(2, reports.Count, "real export assembly count");
@@ -685,29 +730,11 @@ internal static class SelfTests
         Check(File.ReadAllBytes(a).SequenceEqual(File.ReadAllBytes(b)), message);
     }
 
-    private static string? FindRealManifest()
+    private static string? FindRepoRealManifest()
     {
-        var dir = new DirectoryInfo(AppContext.BaseDirectory);
-        while (dir is not null)
-        {
-            string candidate = Path.Combine(dir.FullName, "zig-out", "winmd", "assemblies.json");
-            if (File.Exists(candidate))
-            {
-                return candidate;
-            }
-            dir = dir.Parent;
-        }
-        dir = new DirectoryInfo(Directory.GetCurrentDirectory());
-        while (dir is not null)
-        {
-            string candidate = Path.Combine(dir.FullName, "zig-out", "winmd", "assemblies.json");
-            if (File.Exists(candidate))
-            {
-                return candidate;
-            }
-            dir = dir.Parent;
-        }
-        return null;
+        string repoRoot = FindRepoRoot();
+        string candidate = Path.Combine(repoRoot, "zig-out", "winmd", "assemblies.json");
+        return File.Exists(candidate) ? candidate : null;
     }
 
     private static string FindRepoRoot()

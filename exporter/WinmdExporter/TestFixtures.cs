@@ -55,6 +55,7 @@ internal static class TestFixtures
     public const int TR_Guid = 10;
     public const int TR_IsConst = 11;
     public const int TR_WrongIsConst = 12;
+    public const int TR_NonCoreSystemType = 13;
 
     // AssemblyRef rids in Test.Alpha.winmd.
     public const int AR_NetStandard = 1;
@@ -208,7 +209,11 @@ internal static class TestFixtures
 
         var trCompilerServices = b.AddTypeReference(arNetStandard, b.GetOrAddString("System.Runtime.CompilerServices"), b.GetOrAddString("IsConst"));
         var trWrongIsConst = b.AddTypeReference(arNetStandard, b.GetOrAddString("Contoso"), b.GetOrAddString("IsConst"));
-        _ = trCompilerServices; _ = trWrongIsConst;
+        // Same namespace/name as the core-library System.Type TypeRef above, but scoped to the
+        // non-whitelisted Test.Beta AssemblyRef; TR_NonCoreSystemType (rid 13, after every other
+        // TypeRef so the existing TR_* rid constants are unaffected) must stay an ordinary type.
+        var trNonCoreSystemType = b.AddTypeReference(arBeta, b.GetOrAddString("System"), b.GetOrAddString("Type"));
+        _ = trCompilerServices; _ = trWrongIsConst; _ = trNonCoreSystemType;
 
         var tdInfo = new (TypeAttributes Attr, string Ns, string Name, EntityHandle Base)[TD_NotConst + 1];
         tdInfo[TD_Module] = (TypeAttributes.NotPublic, "", "<Module>", default);

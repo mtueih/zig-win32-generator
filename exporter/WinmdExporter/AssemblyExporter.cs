@@ -133,6 +133,31 @@ internal sealed class AssemblyExporter
             $"[assembly={_asm.Index} {_asm.IdentityKey} file={_asm.Input.RelativePath}] table={kind}({table}) rid={rid} token=0x{token:X8}: {detail}", ex);
     }
 
+    /// <summary>
+    /// Reads one metadata row through the reader API. Any non-<see cref="ExporterException"/>,
+    /// non-<see cref="OutOfMemoryException"/> failure (a raw SRM exception such as
+    /// BadImageFormatException) is converted into an ExporterException that carries the table
+    /// name and RID, so preflight traversals outside Emit() report the same context as record
+    /// writes. OutOfMemoryException is never swallowed.
+    /// </summary>
+    private T Row<T>(string kind, int table, int rid, Func<T> read)
+    {
+        try
+        {
+            return read();
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            throw ContextError(kind, table, rid, ex);
+        }
+    }
+
+    /// <summary>Row-level wrapper for reads that enumerate a parent row's child ranges.</summary>
+    private void Row(string kind, int table, int rid, Action read)
+    {
+        Row<object?>(kind, table, rid, () => { read(); return null; });
+    }
+
     private void Emit(string kind, int table, int rid, Action<Utf8JsonWriter> body)
     {
         Utf8JsonWriter w = _writer.Writer;
@@ -229,42 +254,50 @@ internal sealed class AssemblyExporter
         int methodCursor = 1;
         for (int rid = 1; rid <= rows; rid++)
         {
-            TypeDefinition td = _r.GetTypeDefinition(MetadataTokens.TypeDefinitionHandle(rid));
-            int fc = 0;
-            int firstField = 0;
-            foreach (FieldDefinitionHandle fh in td.GetFields())
+            int fieldStart_ = 0, fieldCount_ = 0, methodStart_ = 0, methodCount_ = 0;
+            Row("TypeDef", 2, rid, () =>
             {
-                if (fc == 0)
+                TypeDefinition td = _r.GetTypeDefinition(MetadataTokens.TypeDefinitionHandle(rid));
+                int fc = 0;
+                int firstField = 0;
+                foreach (FieldDefinitionHandle fh in td.GetFields())
                 {
-                    firstField = MetadataTokens.GetRowNumber(fh);
+                    if (fc == 0)
+                    {
+                        firstField = MetadataTokens.GetRowNumber(fh);
+                    }
+                    fc++;
                 }
-                fc++;
-            }
-            if (fc > 0 && firstField != fieldCursor)
-            {
-                throw new ExporterException($"TypeDef rid {rid}: FieldList is not contiguous (first field rid {firstField}, expected {fieldCursor})");
-            }
-            fieldStart[rid] = fieldCursor;
-            fieldCount[rid] = fc;
-            fieldCursor += fc;
+                if (fc > 0 && firstField != fieldCursor)
+                {
+                    throw new ExporterException($"TypeDef rid {rid}: FieldList is not contiguous (first field rid {firstField}, expected {fieldCursor})");
+                }
 
-            int mc = 0;
-            int firstMethod = 0;
-            foreach (MethodDefinitionHandle mh in td.GetMethods())
-            {
-                if (mc == 0)
+                int mc = 0;
+                int firstMethod = 0;
+                foreach (MethodDefinitionHandle mh in td.GetMethods())
                 {
-                    firstMethod = MetadataTokens.GetRowNumber(mh);
+                    if (mc == 0)
+                    {
+                        firstMethod = MetadataTokens.GetRowNumber(mh);
+                    }
+                    mc++;
                 }
-                mc++;
-            }
-            if (mc > 0 && firstMethod != methodCursor)
-            {
-                throw new ExporterException($"TypeDef rid {rid}: MethodList is not contiguous (first method rid {firstMethod}, expected {methodCursor})");
-            }
-            methodStart[rid] = methodCursor;
-            methodCount[rid] = mc;
-            methodCursor += mc;
+                if (mc > 0 && firstMethod != methodCursor)
+                {
+                    throw new ExporterException($"TypeDef rid {rid}: MethodList is not contiguous (first method rid {firstMethod}, expected {methodCursor})");
+                }
+                fieldStart_ = fieldCursor;
+                fieldCount_ = fc;
+                methodStart_ = methodCursor;
+                methodCount_ = mc;
+            });
+            fieldStart[rid] = fieldStart_;
+            fieldCount[rid] = fieldCount_;
+            methodStart[rid] = methodStart_;
+            methodCount[rid] = methodCount_;
+            fieldCursor += fieldCount_;
+            methodCursor += methodCount_;
         }
         if (fieldCursor - 1 != fieldRows)
         {
@@ -332,10 +365,11 @@ internal sealed class AssemblyExporter
         int paramCursor = 1;
         for (int rid = 1; rid <= rows; rid++)
         {
-            MethodDefinition md = _r.GetMethodDefinition(MetadataTokens.MethodDefinitionHandle(rid));
+            MethodDefinition md = Row("MethodDef", 6, rid,
+                () => _r.GetMethodDefinition(MetadataTokens.MethodDefinitionHandle(rid)));
             int pc = 0;
             int firstParam = 0;
-            foreach (ParameterHandle ph in md.GetParameters())
+            foreach (ParameterHandle ph in Row("MethodDef", 6, rid, () => md.GetParameters()))
             {
                 if (pc == 0)
                 {
