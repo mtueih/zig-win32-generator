@@ -118,14 +118,56 @@ $defaultHeaders = @(
     'shellapi.h',
     'wtypes.h',
     'basetyps.h',
-    'unknwn.h'
+    'unknwn.h',
+    # The D3D12 header is what makes the coverage complete. Without it the
+    # records that only the Direct3D12 headers declare are invisible to the
+    # check: the measured coverage is 16% of the architecture-level facts
+    # without it and 100% with it, with no mismatch either way.
+    'd3d12.h'
 )
-$headerList = if ($Header -and @($Header).Count -gt 0) { @($Header) } else { $defaultHeaders }
+# PowerShell passes `-Header a.h,b.h` as one string when a script is run with
+# `-File`, so the value is split on commas here. Without this, a caller that
+# passes several headers gets one header with a comma in its name, and the
+# check silently covers far less than it appears to.
+$requestedHeaders = @()
+foreach ($entry in @($Header)) {
+    foreach ($piece in ([string]$entry -split ',')) {
+        $trimmed = $piece.Trim().Trim("'", '"')
+        if ($trimmed.Length -gt 0) { $requestedHeaders += $trimmed }
+    }
+}
+$headerList = if ($requestedHeaders.Count -gt 0) { $requestedHeaders } else { $defaultHeaders }
 
 # The include path for the SDK headers in use.
 $sdkMode = 'gnu-bundled'
 $sdkVersion = $null
 $sdkIncludeArgs = @()
+if ([string]::IsNullOrWhiteSpace($SdkIncludeDir)) {
+    # Look for an installed Windows SDK. The GNU-compatible headers bundled
+    # with Zig declare far fewer types than the real SDK does, so the check
+    # against them can only ever cover a fraction of the generated records.
+    # When a real SDK is present it is used, and the report says which.
+    $sdkRoots = @()
+    foreach ($root in @(
+            (Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10\Include'),
+            (Join-Path $env:ProgramFiles 'Windows Kits\10\Include'),
+            (Join-Path $env:LOCALAPPDATA 'Microsoft\Windows Kits\10\Include')
+        )) {
+        if ([string]::IsNullOrWhiteSpace($root)) { continue }
+        if (-not (Test-Path -LiteralPath $root -PathType Container)) { continue }
+        $versions = Get-ChildItem -LiteralPath $root -Directory -ErrorAction SilentlyContinue |
+            Sort-Object { try { [version]$_.Name } catch { [version]'0.0' } } -Descending
+        foreach ($v in $versions) {
+            $sdkRoots += $v.FullName
+        }
+    }
+    foreach ($candidate in $sdkRoots) {
+        if (Test-Path -LiteralPath (Join-Path $candidate 'um\Windows.h') -PathType Leaf) {
+            $SdkIncludeDir = $candidate
+            break
+        }
+    }
+}
 if (-not [string]::IsNullOrWhiteSpace($SdkIncludeDir)) {
     $SdkIncludeDir = [System.IO.Path]::GetFullPath($SdkIncludeDir)
     $umDir = Join-Path $SdkIncludeDir 'um'
