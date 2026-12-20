@@ -10,6 +10,15 @@ const std = @import("std");
 
 pub const LoadError = error{InvalidIr};
 
+/// The deepest nesting the IR parsers accept.
+///
+/// The type and method-signature parsers have always had a limit; a value
+/// node can nest just as deeply, because `enum`, `boxed` and `array` values
+/// all contain another value. Without a limit a corrupt or hostile IR file
+/// makes the generator exhaust the stack instead of reporting a bad input.
+/// The limit is far above anything real metadata produces.
+pub const max_nesting_depth: u32 = 128;
+
 fn fail(comptime fmt: []const u8, args: anytype) LoadError {
     std.debug.print("win32zig: invalid IR: " ++ fmt ++ "\n", args);
     return error.InvalidIr;
@@ -441,7 +450,11 @@ pub const AttrValue = union(enum) {
     pub fn asInt(self: AttrValue) i64 {
         return switch (self) {
             .int => |v| v,
-            .uint => |v| @intCast(v),
+            // A uint attribute above `maxInt(i64)` has no signed
+            // representation. Truncating keeps the generator alive and
+            // preserves the low bits, which is what the value means as a
+            // bit pattern; an unchecked cast would panic in a safe build.
+            .uint => |v| @bitCast(v),
             .bool_ => |v| @intFromBool(v),
             else => 0,
         };
@@ -1160,7 +1173,7 @@ fn validateRecordKind(kind: Kind, o: *const ObjectMap, where: []const u8, assemb
                     checkKeys(fo, &.{ "type", "value" }, fw) catch |err| return err;
                     requireKeys(fo, &.{ "type", "value" }, fw) catch |err| return err;
                     _ = parseType(try field(fo, "type", fw), fw, assembly, ctx, 0) catch |err| return err;
-                    _ = parseValue(try field(fo, "value", fw), fw, assembly, ctx) catch |err| return err;
+                    _ = parseValue(try field(fo, "value", fw), fw, assembly, ctx, 0) catch |err| return err;
                 }
                 const named = asArray(try field(cao, "namedArguments", kw), kw) catch |err| return err;
                 for (named, 0..) |*nv, ni| {
@@ -1172,10 +1185,10 @@ fn validateRecordKind(kind: Kind, o: *const ObjectMap, where: []const u8, assemb
                     if (!std.mem.eql(u8, nk, "field") and !std.mem.eql(u8, nk, "property")) return failAt(nw, "unknown named argument kind '{s}'", .{nk});
                     _ = str(try field(no, "name", nw), nw) catch |err| return err;
                     _ = parseType(try field(no, "type", nw), nw, assembly, ctx, 0) catch |err| return err;
-                    _ = parseValue(try field(no, "value", nw), nw, assembly, ctx) catch |err| return err;
+                    _ = parseValue(try field(no, "value", nw), nw, assembly, ctx, 0) catch |err| return err;
                 }
             } else {
-                _ = parseValue(v, kw, assembly, ctx) catch |err| return err;
+                _ = parseValue(v, kw, assembly, ctx, 0) catch |err| return err;
             }
             continue;
         }
@@ -1300,7 +1313,7 @@ fn parseModifier(v: *const Value, where: []const u8, assembly: u32, ctx: *const 
 }
 
 fn parseType(v: *const Value, where: []const u8, assembly: u32, ctx: *const LoadCtx, depth: u32) LoadError!*Type {
-    if (depth > 128) return failAt(where, "type node nesting too deep", .{});
+    if (depth > max_nesting_depth) return failAt(where, "type node nesting too deep", .{});
     const o = asObject(v, where) catch |err| return err;
     const tag_name = str(try field(o, "kind", where), where) catch |err| return err;
     const tag = typeTagFromName(tag_name) orelse return failAt(where, "unknown TypeNode kind '{s}'", .{tag_name});
@@ -1471,7 +1484,7 @@ const method_sig_keys = [_][]const u8{
 };
 
 fn parseMethodSig(v: *const Value, where: []const u8, assembly: u32, ctx: *const LoadCtx, depth: u32) LoadError!MethodSig {
-    if (depth > 128) return failAt(where, "method signature nesting too deep", .{});
+    if (depth > max_nesting_depth) return failAt(where, "method signature nesting too deep", .{});
     const o = asObject(v, where) catch |err| return err;
     checkKeys(o, &method_sig_keys, where) catch |err| return err;
     for (method_sig_keys) |k| _ = field(o, k, where) catch |err| return err;
@@ -1560,7 +1573,8 @@ fn parsePrimitiveCode(v: *const Value, where: []const u8) LoadError!Prim {
     return std.enums.fromInt(Prim, @as(u8, @intCast(code))) orelse failAt(where, "unknown primitive code {d}", .{code});
 }
 
-fn parseValue(v: *const Value, where: []const u8, assembly: u32, ctx: *const LoadCtx) LoadError!*ValueNode {
+fn parseValue(v: *const Value, where: []const u8, assembly: u32, ctx: *const LoadCtx, depth: u32) LoadError!*ValueNode {
+    if (depth > max_nesting_depth) return failAt(where, "value node nesting too deep", .{});
     const o = asObject(v, where) catch |err| return err;
     const tag_name = str(try field(o, "kind", where), where) catch |err| return err;
     const tag = valueTagFromName(tag_name) orelse return failAt(where, "unknown CAValue tag '{s}'", .{tag_name});
@@ -1595,7 +1609,7 @@ fn parseValue(v: *const Value, where: []const u8, assembly: u32, ctx: *const Loa
         .enum_ => {
             const tn = parseType(try field(o, "type", where), where, assembly, ctx, 0) catch |err| return err;
             const underlying = parsePrimitiveCode(field(o, "underlyingType", where) catch |err| return err, where) catch |err| return err;
-            const vv = parseValue(try field(o, "value", where), where, assembly, ctx) catch |err| return err;
+            const vv = parseValue(try field(o, "value", where), where, assembly, ctx, depth + 1) catch |err| return err;
             out.enum_ = .{ .type_node = tn, .underlying = underlying, .value = vv };
         },
         .type => out.type_name = str(try field(o, "serializedName", where), where) catch |err| return err,
@@ -1603,18 +1617,29 @@ fn parseValue(v: *const Value, where: []const u8, assembly: u32, ctx: *const Loa
             _ = parseType(try field(o, "elementType", where), where, assembly, ctx, 0) catch |err| return err;
             const items_v = asArray(try field(o, "items", where), where) catch |err| return err;
             const items = arena.alloc(*ValueNode, items_v.len) catch return error.InvalidIr;
-            for (items_v, 0..) |*iv, i| items[i] = parseValue(iv, where, assembly, ctx) catch |err| return err;
+            for (items_v, 0..) |*iv, i| items[i] = parseValue(iv, where, assembly, ctx, depth + 1) catch |err| return err;
             out.items = items;
         },
         .boxed => {
             out.boxed_type = parseType(try field(o, "type", where), where, assembly, ctx, 0) catch |err| return err;
-            out.boxed_value = parseValue(try field(o, "value", where), where, assembly, ctx) catch |err| return err;
+            out.boxed_value = parseValue(try field(o, "value", where), where, assembly, ctx, depth + 1) catch |err| return err;
         },
     }
     return out;
 }
 
 fn parseValueUnchecked(v: *const Value, ctx: *const ParseCtx) *ValueNode {
+    return parseValueUncheckedAt(v, ctx, 0);
+}
+
+/// The unchecked counterpart of `parseValue`.
+///
+/// The strict loader validates every value node before this parser sees it,
+/// and validation enforces `max_nesting_depth`, so the recursion here is
+/// already bounded. The depth is tracked anyway so that a future change
+/// cannot turn a missing validation into a stack overflow.
+fn parseValueUncheckedAt(v: *const Value, ctx: *const ParseCtx, depth: u32) *ValueNode {
+    if (depth > max_nesting_depth) unreachable;
     const o = &v.object;
     const arena = ctx.arena;
     const tag = valueTagFromName(o.get("kind").?.string) orelse unreachable;
@@ -1639,18 +1664,18 @@ fn parseValueUnchecked(v: *const Value, ctx: *const ParseCtx) *ValueNode {
         .enum_ => out.enum_ = .{
             .type_node = parseTypeUnchecked(o.getPtr("type").?, 0, ctx),
             .underlying = std.enums.fromInt(Prim, @as(u8, @intCast(o.get("underlyingType").?.object.get("code").?.integer))) orelse unreachable,
-            .value = parseValueUnchecked(o.getPtr("value").?, ctx),
+            .value = parseValueUncheckedAt(o.getPtr("value").?, ctx, depth + 1),
         },
         .type => out.type_name = o.get("serializedName").?.string,
         .array => {
             const items_v = o.get("items").?.array.items;
             const items = arena.alloc(*ValueNode, items_v.len) catch unreachable;
-            for (items_v, 0..) |*iv, i| items[i] = parseValueUnchecked(iv, ctx);
+            for (items_v, 0..) |*iv, i| items[i] = parseValueUncheckedAt(iv, ctx, depth + 1);
             out.items = items;
         },
         .boxed => {
             out.boxed_type = parseTypeUnchecked(o.getPtr("type").?, 0, ctx);
-            out.boxed_value = parseValueUnchecked(o.getPtr("value").?, ctx);
+            out.boxed_value = parseValueUncheckedAt(o.getPtr("value").?, ctx, depth + 1);
         },
     }
     return out;
@@ -1998,10 +2023,21 @@ pub fn isConstModifier(self: *const Bundle, h: Handle) bool {
 };
 
 fn valueToAttr(v: *const ValueNode, declared: *const Type) AttrValue {
+    return valueToAttrAt(v, declared, 0);
+}
+
+/// Flatten a value node into the scalar attribute value it carries.
+///
+/// A `boxed`, `enum` or `array` value holds another value, so this walks the
+/// same tree the parsers walked. The depth is bounded for the same reason:
+/// the tree was validated to that depth, and the walk must not be able to
+/// exceed it.
+fn valueToAttrAt(v: *const ValueNode, declared: *const Type, depth: u32) AttrValue {
+    if (depth > max_nesting_depth) return .{ .uint = 0 };
     switch (v.tag) {
-        .boxed => return if (v.boxed_value) |inner| valueToAttr(inner, v.boxed_type orelse declared) else .{ .uint = 0 },
-        .enum_ => return valueToAttr(v.enum_.?.value, declared),
-        .array => return if (v.items.len > 0) valueToAttr(v.items[0], declared) else .{ .uint = 0 },
+        .boxed => return if (v.boxed_value) |inner| valueToAttrAt(inner, v.boxed_type orelse declared, depth + 1) else .{ .uint = 0 },
+        .enum_ => return valueToAttrAt(v.enum_.?.value, declared, depth + 1),
+        .array => return if (v.items.len > 0) valueToAttrAt(v.items[0], declared, depth + 1) else .{ .uint = 0 },
         .boolean => return .{ .bool_ = v.boolean },
         .char => return .{ .uint = v.char_code },
         .string, .value => return .{ .string = v.string },
@@ -2498,4 +2534,36 @@ test "record validation accepts a range that fits the addressed table" {
     ;
     const record = try validateRecordJson(arena, records, testTableLayout());
     try std.testing.expectEqual(@as(u32, 1), record.rid);
+}
+
+// A value node can nest as deeply as a type node, because `enum`, `boxed`
+// and `array` values each hold another value. Without a depth limit a
+// corrupt or hostile IR file makes the generator exhaust the stack instead of
+// reporting a rejected input.
+test "record validation rejects a value nested beyond the depth limit" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    // One `boxed` value per level, so the nesting is exactly the depth of the
+    // generated JSON.
+    var json = std.ArrayList(u8).empty;
+    defer json.deinit(arena);
+    const levels = max_nesting_depth + 8;
+    for (0..levels) |_| {
+        json.appendSlice(arena, "{\"kind\":\"boxed\",\"type\":{\"kind\":\"primitive\",\"code\":12,\"name\":\"I4\"},\"value\":") catch return error.OutOfMemory;
+    }
+    json.appendSlice(arena, "{\"kind\":\"null\"}") catch return error.OutOfMemory;
+    for (0..levels) |_| {
+        json.appendSlice(arena, "}") catch return error.OutOfMemory;
+    }
+
+    const records = try std.fmt.allocPrint(arena,
+        \\{{"kind":"Constant","table":11,"assembly":0,"rid":1,"parent":null,"typeCode":2,"typeName":"System.Char","value":{s}}}
+    , .{json.items});
+
+    try std.testing.expectError(
+        error.InvalidIr,
+        validateRecordJson(arena, records, testTableLayout()),
+    );
 }
