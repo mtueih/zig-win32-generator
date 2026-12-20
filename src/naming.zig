@@ -35,9 +35,58 @@ pub fn isPlainIdent(name: []const u8) bool {
 }
 
 /// Render an identifier for use in a declaration position, escaping with `@"..."` when needed.
+///
+/// A quoted identifier is a string literal, so the name has to be escaped
+/// like one. The metadata loader does not restrict identifier bytes, so a
+/// name containing a quote or a backslash would otherwise produce a
+/// declaration that does not compile.
 pub fn ident(arena: std.mem.Allocator, name: []const u8) []const u8 {
     if (isPlainIdent(name) and !isKeyword(name)) return name;
-    return std.fmt.allocPrint(arena, "@\"{s}\"", .{name}) catch oom.fail();
+    var out: std.ArrayList(u8) = .empty;
+    out.appendSlice(arena, "@\"") catch oom.fail();
+    for (name) |c| switch (c) {
+        '"' => out.appendSlice(arena, "\\\"") catch oom.fail(),
+        '\\' => out.appendSlice(arena, "\\\\") catch oom.fail(),
+        '\n' => out.appendSlice(arena, "\\n") catch oom.fail(),
+        '\r' => out.appendSlice(arena, "\\r") catch oom.fail(),
+        '\t' => out.appendSlice(arena, "\\t") catch oom.fail(),
+        else => if (c < 0x20 or c == 0x7f) {
+            out.print(arena, "\\x{x:0>2}", .{c}) catch oom.fail();
+        } else {
+            out.append(arena, c) catch oom.fail();
+        },
+    };
+    out.append(arena, '"') catch oom.fail();
+    return out.items;
+}
+
+test "a plain identifier is left alone" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    try std.testing.expectEqualStrings("CreateFileW", ident(arena, "CreateFileW"));
+    try std.testing.expectEqualStrings("_private", ident(arena, "_private"));
+}
+
+test "a keyword is escaped" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    try std.testing.expectEqualStrings("@\"struct\"", ident(arena, "struct"));
+    try std.testing.expectEqualStrings("@\"type\"", ident(arena, "type"));
+}
+
+// The metadata loader does not restrict identifier bytes, so a name with a
+// quote or a backslash has to be escaped. An unescaped name produces a
+// declaration that does not compile.
+test "an identifier with a quote or a backslash is escaped" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    try std.testing.expectEqualStrings("@\"a\\\"b\"", ident(arena, "a\"b"));
+    try std.testing.expectEqualStrings("@\"a\\\\b\"", ident(arena, "a\\b"));
+    try std.testing.expectEqualStrings("@\"a\\nb\"", ident(arena, "a\nb"));
+    try std.testing.expectEqualStrings("@\"a\\x01b\"", ident(arena, "a\x01b"));
 }
 
 /// Namespace segment / file name conversion: insert `_` before an uppercase letter that

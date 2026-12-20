@@ -1422,9 +1422,26 @@ const ArchGuard = struct {
 /// Render a field name as a Zig string literal for use in `@offsetOf`.
 ///
 /// `@offsetOf` needs the field name at compile time, so it is baked into the
-/// generated source rather than passed through a runtime value.
+/// generated source rather than passed through a runtime value. The literal
+/// has to be escaped: a field name containing a quote or a backslash would
+/// otherwise produce a generated file that does not compile.
 fn fieldLiteral(arena: std.mem.Allocator, name: []const u8) []const u8 {
-    return std.fmt.allocPrint(arena, "\"{s}\"", .{name}) catch oom.fail();
+    var out: std.ArrayList(u8) = .empty;
+    out.append(arena, '"') catch oom.fail();
+    for (name) |c| switch (c) {
+        '"' => out.appendSlice(arena, "\\\"") catch oom.fail(),
+        '\\' => out.appendSlice(arena, "\\\\") catch oom.fail(),
+        '\n' => out.appendSlice(arena, "\\n") catch oom.fail(),
+        '\r' => out.appendSlice(arena, "\\r") catch oom.fail(),
+        '\t' => out.appendSlice(arena, "\\t") catch oom.fail(),
+        else => if (c < 0x20 or c == 0x7f) {
+            out.print(arena, "\\x{x:0>2}", .{c}) catch oom.fail();
+        } else {
+            out.append(arena, c) catch oom.fail();
+        },
+    };
+    out.append(arena, '"') catch oom.fail();
+    return out.items;
 }
 
 /// Build the `if (switch ...) { ... }` guard for an architecture mask.
