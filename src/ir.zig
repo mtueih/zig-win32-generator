@@ -342,21 +342,35 @@ pub fn unwrapModified(t: *const Type) *const Type {
     return p;
 }
 
-pub fn unwrapConst(t: *const Type) struct { inner: *const Type, const_: bool } {
+/// Strip every `modified` wrapper and report whether one of them was the
+/// compiler const modifier.
+///
+/// The modifier test needs the loaded bundle, so it cannot be a free function
+/// anymore: the bundle used to be reachable through a process-wide variable,
+/// which made the loader single-shot and impossible to use twice in one
+/// process. The bundle now passes itself.
+pub fn unwrapConst(t: *const Type, bundle: *const Bundle) struct { inner: *const Type, const_: bool } {
     var p = t;
     var found = false;
     while (p.* == .modified) {
         const named = namedOf(p.modified.modifier) orelse break;
-        if (isConstModifierHandle(named.handle)) found = true;
+        if (bundle.isConstModifier(named.handle)) found = true;
         p = p.modified.unmodified;
     }
     return .{ .inner = p, .const_ = found };
 }
 
-fn isConstModifierHandle(h: Handle) bool {
-    const bundle = loaded_bundle orelse return false;
-    return bundle.isConstModifier(h);
-}
+/// The state the unchecked (post-validation) parsers need.
+///
+/// The strict loader validates every IR node before the unchecked parsers see
+/// it. Those parsers therefore only need an allocator and the IR format
+/// version; they must not reach for process-wide state, because the loader has
+/// to be usable more than once per process (tests, future parallel loads,
+/// embedding the generator in a long-lived service).
+pub const ParseCtx = struct {
+    arena: std.mem.Allocator,
+    format_version: u32,
+};
 
 // ---------------------------------------------------------------------------
 // Custom-attribute / constant values.
@@ -547,10 +561,10 @@ fn optStr(v: *const Value, where: []const u8) LoadError!?[]const u8 {
     };
 }
 
-fn scalarText(v: *const Value, where: []const u8) LoadError![]const u8 {
+fn scalarText(v: *const Value, where: []const u8, arena: std.mem.Allocator) LoadError![]const u8 {
     return switch (v.*) {
         .string => |s| s,
-        .integer => |i| std.fmt.allocPrint(validation_arena orelse std.heap.page_allocator, "{d}", .{i}) catch return error.InvalidIr,
+        .integer => |i| std.fmt.allocPrint(arena, "{d}", .{i}) catch return error.InvalidIr,
         .number_string => |s| s,
         else => failAt(where, "expected string or integer", .{}),
     };
@@ -710,7 +724,7 @@ fn parseManifest(arena: std.mem.Allocator, bytes: []const u8) LoadError!Manifest
             .public_key_token = optStr(try field(ao, "publicKeyToken", where), where) catch |err| return err,
             .public_key_hex = optStr(try field(ao, "publicKeyHex", where), where) catch |err| return err,
             .flags = u32Field(ao, "flags", where) catch |err| return err,
-            .hash_algorithm = scalarText(try field(ao, "hashAlgorithm", where), where) catch |err| return err,
+            .hash_algorithm = scalarText(try field(ao, "hashAlgorithm", where), where, arena) catch |err| return err,
             .path = str(try field(ao, "path", where), where) catch |err| return err,
             .file_size = uintField(ao, "fileSize", where) catch |err| return err,
             .sha256 = str(try field(ao, "sha256", where), where) catch |err| return err,
@@ -792,6 +806,12 @@ pub const Record = struct {
     rid: u32,
     obj: *const ObjectMap,
     where: []const u8,
+    /// Context the unchecked (post-validation) parsers need.
+    ///
+    /// It is stored on the record so the lazy accessors do not depend on any
+    /// process-wide state: a record always parses against the bundle it came
+    /// from.
+    ctx: *const ParseCtx,
 
     pub fn str(self: *const Record, key: []const u8) []const u8 {
         const v = self.obj.getPtr(key) orelse unreachable;
@@ -837,35 +857,35 @@ pub const Record = struct {
     }
     pub fn typeNode(self: *const Record, key: []const u8) *Type {
         const v = self.obj.getPtr(key) orelse unreachable;
-        return parseTypeUnchecked(v, self.assembly);
+        return parseTypeUnchecked(v, self.assembly, self.ctx);
     }
     pub fn methodSig(self: *const Record, key: []const u8) MethodSig {
         const v = self.obj.getPtr(key) orelse unreachable;
-        return parseMethodSigUnchecked(v, self.assembly);
+        return parseMethodSigUnchecked(v, self.assembly, self.ctx);
     }
     pub fn valueNode(self: *const Record, key: []const u8) *ValueNode {
         const v = self.obj.getPtr(key) orelse unreachable;
-        return parseValueUnchecked(v);
+        return parseValueUnchecked(v, self.ctx);
     }
+    /// The row range a record declares, as a validated pair.
+    ///
+    /// The loader already checked that both numbers fit into `u32` and that
+    /// the range stays inside the addressed table. This accessor keeps that
+    /// guarantee explicit: `start + count` cannot overflow, because the loader
+    /// rejected a range that would have.
     pub fn range(self: *const Record, key: []const u8) RowRange {
         const o = asObject(self.obj.getPtr(key) orelse unreachable, self.where) catch unreachable;
-        return .{
-            .start = @intCast(uintField(o, "start", self.where) catch unreachable),
-            .count = @intCast(uintField(o, "count", self.where) catch unreachable),
-        };
+        const start = u32Field(o, "start", self.where) catch unreachable;
+        const count = u32Field(o, "count", self.where) catch unreachable;
+        return .{ .start = start, .count = count };
     }
     pub fn handleArray(self: *const Record, key: []const u8) []Handle {
         const items = asArray(self.obj.getPtr(key) orelse unreachable, self.where) catch unreachable;
-        const out = global_arena.?.alloc(Handle, items.len) catch unreachable;
+        const out = self.ctx.arena.alloc(Handle, items.len) catch unreachable;
         for (items, 0..) |*v, i| out[i] = parseHandleUnchecked(v, self.assembly);
         return out;
     }
 };
-
-/// A temporary arena used by lazy accessors that need to allocate an array.
-/// It is set while the generator owns its arena; all Bundle access is single-threaded.
-var global_arena: ?std.mem.Allocator = null;
-var validation_arena: ?std.mem.Allocator = null;
 
 pub const RowRange = struct { start: u32 = 0, count: u32 = 0 };
 
@@ -971,9 +991,10 @@ const LoadCtx = struct {
     records: std.ArrayListUnmanaged(Record) = .empty,
     seen: std.AutoHashMapUnmanaged(u64, void) = .{},
     format_version: u32,
+    /// Context handed to every record, so the lazy accessors parse against
+    /// the bundle they belong to instead of a process-wide variable.
+    parse_ctx: *const ParseCtx,
 };
-
-var loaded_bundle: ?*const Bundle = null;
 
 fn validateHandle(v: *const Value, where: []const u8, assembly: u32, ctx: *const LoadCtx) LoadError!void {
     switch (v.*) {
@@ -1000,13 +1021,55 @@ fn validateHandleArray(v: *const Value, where: []const u8, assembly: u32, ctx: *
     }
 }
 
-fn validateRange(v: *const Value, where: []const u8, ctx: *const LoadCtx) LoadError!void {
+/// Validate a row range that addresses another table of the same assembly.
+///
+/// A range names a 1-based start RID and a row count in the addressed table.
+/// The unchecked accessor later turns it into `start + count` and into a global
+/// row id, so the loader has to guarantee three things that the accessor
+/// cannot check itself:
+///
+/// - both numbers fit into `u32`,
+/// - `start + count` does not overflow, and
+/// - the range stays inside the addressed table of the declaring assembly.
+///
+/// Without the last check a corrupt range makes the loader read rows of a
+/// different type as if they belonged to the range, which is a silent
+/// misinterpretation of the metadata rather than a clean rejection.
+fn validateRange(
+    v: *const Value,
+    where: []const u8,
+    assembly: u32,
+    table: Table,
+    ctx: *const LoadCtx,
+) LoadError!void {
     const o = asObject(v, where) catch |err| return err;
     checkKeys(o, &range_keys, where) catch |err| return err;
     requireKeys(o, &range_keys, where) catch |err| return err;
-    _ = ctx;
-    _ = uintField(o, "start", where) catch |err| return err;
-    _ = uintField(o, "count", where) catch |err| return err;
+    const start = u32Field(o, "start", where) catch |err| return err;
+    const count = u32Field(o, "count", where) catch |err| return err;
+
+    // `start + count` must not wrap; the row range is used as an exclusive
+    // end index.
+    const end = std.math.add(u32, start, count) catch {
+        return failAt(where, "range start {d} + count {d} overflows u32", .{ start, count });
+    };
+
+    if (count == 0) {
+        // An empty range still must not point before the first row.
+        if (start == 0) return failAt(where, "empty range must not use start 0", .{});
+        return;
+    }
+    if (start == 0) return failAt(where, "non-empty range must not use start 0", .{});
+
+    const rows = ctx.declared[assembly][@intFromEnum(table)];
+    if (end - 1 > rows) {
+        return failAt(where, "range {d}..{d} exceeds the {d} rows of table {s}", .{
+            start,
+            end,
+            rows,
+            @tagName(table),
+        });
+    }
 }
 
 fn validateStringArray(v: *const Value, where: []const u8) LoadError!void {
@@ -1050,7 +1113,13 @@ fn validateRecordKind(kind: Kind, o: *const ObjectMap, where: []const u8, assemb
             continue;
         }
         if (std.mem.eql(u8, key, "fieldRange") or std.mem.eql(u8, key, "methodRange") or std.mem.eql(u8, key, "paramRange")) {
-            validateRange(v, kw, ctx) catch |err| return err;
+            const table: Table = if (std.mem.eql(u8, key, "fieldRange"))
+                .Field
+            else if (std.mem.eql(u8, key, "methodRange"))
+                .MethodDef
+            else
+                .Param;
+            validateRange(v, kw, assembly, table, ctx) catch |err| return err;
             continue;
         }
         if (std.mem.eql(u8, key, "events") or std.mem.eql(u8, key, "properties") or std.mem.eql(u8, key, "arguments")) {
@@ -1176,7 +1245,15 @@ fn parseRecord(arena: std.mem.Allocator, v: *const Value, ctx: *const LoadCtx) L
 
     const rec_where = std.fmt.allocPrint(arena, "records[{s}#{d}.{d}]", .{ kind_name, assembly, rid }) catch return error.InvalidIr;
     validateRecordKind(kind, o, rec_where, assembly, ctx) catch |err| return err;
-    return .{ .kind = kind, .table = @intCast(table), .assembly = assembly, .rid = rid, .obj = o, .where = rec_where };
+    return .{
+        .kind = kind,
+        .table = @intCast(table),
+        .assembly = assembly,
+        .rid = rid,
+        .obj = o,
+        .where = rec_where,
+        .ctx = ctx.parse_ctx,
+    };
 }
 
 // ---------------------------------------------------------------------------
@@ -1317,10 +1394,9 @@ fn parseType(v: *const Value, where: []const u8, assembly: u32, ctx: *const Load
     return out;
 }
 
-fn parseModifierUnchecked(v: *const Value, assembly: u32) *Type {
-    const arena = global_arena orelse unreachable;
-    const version = loaded_bundle.?.manifest.format_version;
-    if (version == 2) return parseTypeUnchecked(v, assembly);
+fn parseModifierUnchecked(v: *const Value, assembly: u32, ctx: *const ParseCtx) *Type {
+    const arena = ctx.arena;
+    if (ctx.format_version == 2) return parseTypeUnchecked(v, assembly, ctx);
     const h = parseHandleUnchecked(v, assembly);
     const out = arena.create(Type) catch unreachable;
     const named: Named = .{ .handle = h, .raw_type_kind = "0" };
@@ -1332,12 +1408,11 @@ fn parseModifierUnchecked(v: *const Value, assembly: u32) *Type {
     return out;
 }
 
-fn parseTypeUnchecked(v: *const Value, assembly: u32) *Type {
-    const arena = global_arena orelse unreachable;
+fn parseTypeUnchecked(v: *const Value, assembly: u32, ctx: *const ParseCtx) *Type {
+    const arena = ctx.arena;
     const o = &v.object;
     const tag = typeTagFromName(o.get("kind").?.string) orelse unreachable;
     const out = arena.create(Type) catch unreachable;
-    const dummy_ctx = LoadCtx{ .arena = arena, .manifest = undefined, .counts = &.{}, .declared = &.{}, .format_version = loaded_bundle.?.manifest.format_version };
     switch (tag) {
         .primitive => out.* = .{ .primitive = .{ .code = @intCast(o.get("code").?.integer), .name = o.get("name").?.string } },
         .typedef, .typeref, .typespec => {
@@ -1354,13 +1429,13 @@ fn parseTypeUnchecked(v: *const Value, assembly: u32) *Type {
         },
         .modified => out.* = .{ .modified = .{
             .required = o.get("required").?.bool,
-            .modifier = parseModifierUnchecked(o.getPtr("modifier").?, assembly),
-            .unmodified = parseTypeUnchecked(o.getPtr("unmodified").?, assembly),
+            .modifier = parseModifierUnchecked(o.getPtr("modifier").?, assembly, ctx),
+            .unmodified = parseTypeUnchecked(o.getPtr("unmodified").?, assembly, ctx),
         } },
-        .pointer => out.* = .{ .pointer = parseTypeUnchecked(o.getPtr("element").?, assembly) },
-        .byref => out.* = .{ .byref = parseTypeUnchecked(o.getPtr("element").?, assembly) },
-        .szarray => out.* = .{ .szarray = parseTypeUnchecked(o.getPtr("element").?, assembly) },
-        .pinned => out.* = .{ .pinned = parseTypeUnchecked(o.getPtr("element").?, assembly) },
+        .pointer => out.* = .{ .pointer = parseTypeUnchecked(o.getPtr("element").?, assembly, ctx) },
+        .byref => out.* = .{ .byref = parseTypeUnchecked(o.getPtr("element").?, assembly, ctx) },
+        .szarray => out.* = .{ .szarray = parseTypeUnchecked(o.getPtr("element").?, assembly, ctx) },
+        .pinned => out.* = .{ .pinned = parseTypeUnchecked(o.getPtr("element").?, assembly, ctx) },
         .array => {
             const sizes_v = o.get("sizes").?.array.items;
             const sizes = arena.alloc(u32, sizes_v.len) catch unreachable;
@@ -1369,7 +1444,7 @@ fn parseTypeUnchecked(v: *const Value, assembly: u32) *Type {
             const lowers = arena.alloc(i64, lowers_v.len) catch unreachable;
             for (lowers_v, 0..) |lv, i| lowers[i] = lv.integer;
             out.* = .{ .array = .{
-                .element = parseTypeUnchecked(o.getPtr("element").?, assembly),
+                .element = parseTypeUnchecked(o.getPtr("element").?, assembly, ctx),
                 .rank = @intCast(o.get("rank").?.integer),
                 .sizes = sizes,
                 .lower_bounds = lowers,
@@ -1378,16 +1453,15 @@ fn parseTypeUnchecked(v: *const Value, assembly: u32) *Type {
         .genericInst => {
             const args_v = o.get("arguments").?.array.items;
             const args = arena.alloc(*Type, args_v.len) catch unreachable;
-            for (args_v, 0..) |*av, i| args[i] = parseTypeUnchecked(av, assembly);
-            out.* = .{ .genericInst = .{ .generic = parseTypeUnchecked(o.getPtr("generic").?, assembly), .arguments = args } };
+            for (args_v, 0..) |*av, i| args[i] = parseTypeUnchecked(av, assembly, ctx);
+            out.* = .{ .genericInst = .{ .generic = parseTypeUnchecked(o.getPtr("generic").?, assembly, ctx), .arguments = args } };
         },
         .genericTypeParam => out.* = .{ .genericTypeParam = @intCast(o.get("index").?.integer) },
         .genericMethodParam => out.* = .{ .genericMethodParam = @intCast(o.get("index").?.integer) },
-        .functionPointer => out.* = .{ .functionPointer = parseMethodSigUnchecked(o.getPtr("signature").?, assembly) },
+        .functionPointer => out.* = .{ .functionPointer = parseMethodSigUnchecked(o.getPtr("signature").?, assembly, ctx) },
         .serializedType => out.* = .{ .serializedType = o.get("name").?.string },
         .systemType => out.* = .systemType,
     }
-    _ = &dummy_ctx;
     return out;
 }
 
@@ -1431,12 +1505,12 @@ fn parseMethodSig(v: *const Value, where: []const u8, assembly: u32, ctx: *const
     };
 }
 
-fn parseMethodSigUnchecked(v: *const Value, assembly: u32) MethodSig {
+fn parseMethodSigUnchecked(v: *const Value, assembly: u32, ctx: *const ParseCtx) MethodSig {
     const o = &v.object;
-    const arena = global_arena orelse unreachable;
+    const arena = ctx.arena;
     const count = o.get("parameterTypes").?.array.items.len;
     const params = arena.alloc(*Type, count) catch unreachable;
-    for (o.get("parameterTypes").?.array.items, 0..) |*pv, i| params[i] = parseTypeUnchecked(pv, assembly);
+    for (o.get("parameterTypes").?.array.items, 0..) |*pv, i| params[i] = parseTypeUnchecked(pv, assembly, ctx);
     return .{
         .header = @intCast(o.get("header").?.integer),
         .calling_convention = @intCast(o.get("callingConvention").?.integer),
@@ -1447,7 +1521,7 @@ fn parseMethodSigUnchecked(v: *const Value, assembly: u32) MethodSig {
         .explicit_this = o.get("explicitThis").?.bool,
         .generic_parameter_count = @intCast(o.get("genericParameterCount").?.integer),
         .required_parameter_count = @intCast(o.get("requiredParameterCount").?.integer),
-        .return_type = parseTypeUnchecked(o.getPtr("returnType").?, assembly),
+        .return_type = parseTypeUnchecked(o.getPtr("returnType").?, assembly, ctx),
         .parameter_types = params,
     };
 }
@@ -1491,7 +1565,7 @@ fn parseValue(v: *const Value, where: []const u8, assembly: u32, ctx: *const Loa
     const tag_name = str(try field(o, "kind", where), where) catch |err| return err;
     const tag = valueTagFromName(tag_name) orelse return failAt(where, "unknown CAValue tag '{s}'", .{tag_name});
     checkKeys(o, valueKeys(tag), where) catch |err| return err;
-    const arena = validation_arena orelse std.heap.page_allocator;
+    const arena = ctx.arena;
     const out = arena.create(ValueNode) catch return error.InvalidIr;
     out.* = .{ .tag = tag };
     switch (tag) {
@@ -1540,13 +1614,12 @@ fn parseValue(v: *const Value, where: []const u8, assembly: u32, ctx: *const Loa
     return out;
 }
 
-fn parseValueUnchecked(v: *const Value) *ValueNode {
+fn parseValueUnchecked(v: *const Value, ctx: *const ParseCtx) *ValueNode {
     const o = &v.object;
-    const arena = global_arena orelse unreachable;
+    const arena = ctx.arena;
     const tag = valueTagFromName(o.get("kind").?.string) orelse unreachable;
     const out = arena.create(ValueNode) catch unreachable;
     out.* = .{ .tag = tag };
-    const dummy = LoadCtx{ .arena = arena, .manifest = undefined, .counts = &.{}, .declared = &.{}, .format_version = loaded_bundle.?.manifest.format_version };
     switch (tag) {
         .boolean => out.boolean = o.get("value").?.bool,
         .char => out.char_code = @intCast(o.get("code").?.integer),
@@ -1564,23 +1637,22 @@ fn parseValueUnchecked(v: *const Value) *ValueNode {
         .string, .value => out.string = if (o.get("value")) |sv| switch (sv) { .string => |s| s, .null => null, else => unreachable } else null,
         .null => {},
         .enum_ => out.enum_ = .{
-            .type_node = parseTypeUnchecked(o.getPtr("type").?, 0),
+            .type_node = parseTypeUnchecked(o.getPtr("type").?, 0, ctx),
             .underlying = std.enums.fromInt(Prim, @as(u8, @intCast(o.get("underlyingType").?.object.get("code").?.integer))) orelse unreachable,
-            .value = parseValueUnchecked(o.getPtr("value").?),
+            .value = parseValueUnchecked(o.getPtr("value").?, ctx),
         },
         .type => out.type_name = o.get("serializedName").?.string,
         .array => {
             const items_v = o.get("items").?.array.items;
             const items = arena.alloc(*ValueNode, items_v.len) catch unreachable;
-            for (items_v, 0..) |*iv, i| items[i] = parseValueUnchecked(iv);
+            for (items_v, 0..) |*iv, i| items[i] = parseValueUnchecked(iv, ctx);
             out.items = items;
         },
         .boxed => {
-            out.boxed_type = parseTypeUnchecked(o.getPtr("type").?, 0);
-            out.boxed_value = parseValueUnchecked(o.getPtr("value").?);
+            out.boxed_type = parseTypeUnchecked(o.getPtr("type").?, 0, ctx);
+            out.boxed_value = parseValueUnchecked(o.getPtr("value").?, ctx);
         },
     }
-    _ = &dummy;
     return out;
 }
 
@@ -1597,6 +1669,9 @@ pub const Bundle = struct {
     bases: [][]u32,
     rows: [max_table][]?*const Record,
     method_owner: []u32,
+    /// Context handed to every record, so the lazy accessors parse against
+    /// this bundle instead of a process-wide variable.
+    parse_ctx: *const ParseCtx,
 
     fn countByTableId(self: *const Bundle, table: u8) usize {
         var total: usize = 0;
@@ -1604,11 +1679,28 @@ pub const Bundle = struct {
         return total;
     }
 
+    /// Load a bundle from an IR directory given as a path.
     pub fn load(arena: std.mem.Allocator, io: std.Io, dir: []const u8) LoadError!Bundle {
-        global_arena = arena;
-        validation_arena = arena;
-        const manifest_path = std.fmt.allocPrint(arena, "{s}/manifest.json", .{dir}) catch return error.InvalidIr;
-        const manifest_bytes = std.Io.Dir.cwd().readFileAlloc(io, manifest_path, arena, .unlimited) catch |err| {
+        const handle = std.Io.Dir.cwd().openDir(io, dir, .{}) catch |err| {
+            return fail("cannot open IR directory '{s}': {s}", .{ dir, @errorName(err) });
+        };
+        defer handle.close(io);
+        return loadFrom(arena, io, handle, dir);
+    }
+
+    /// Load a bundle from an open IR directory.
+    ///
+    /// `label` is only used in diagnostics. The directory handle makes the
+    /// loader usable from a temporary directory in a test, without having to
+    /// move the process working directory.
+    pub fn loadFrom(
+        arena: std.mem.Allocator,
+        io: std.Io,
+        handle: std.Io.Dir,
+        label: []const u8,
+    ) LoadError!Bundle {
+        const manifest_path = std.fmt.allocPrint(arena, "{s}/manifest.json", .{label}) catch return error.InvalidIr;
+        const manifest_bytes = handle.readFileAlloc(io, "manifest.json", arena, .unlimited) catch |err| {
             return fail("cannot read '{s}': {s}", .{ manifest_path, @errorName(err) });
         };
         var manifest = parseManifest(arena, manifest_bytes) catch |err| return err;
@@ -1626,11 +1718,21 @@ pub const Bundle = struct {
         for (manifest.assemblies) |a| declared[a.source_index] = a.counts;
         for (counts) |*c| c.* = std.mem.zeroes([max_table]u32);
 
-        const records_path = std.fmt.allocPrint(arena, "{s}/{s}", .{ dir, manifest.records_file }) catch return error.InvalidIr;
-        const bytes = std.Io.Dir.cwd().readFileAlloc(io, records_path, arena, .unlimited) catch |err| {
+        const records_path = std.fmt.allocPrint(arena, "{s}/{s}", .{ label, manifest.records_file }) catch return error.InvalidIr;
+        const bytes = handle.readFileAlloc(io, manifest.records_file, arena, .unlimited) catch |err| {
             return fail("cannot read '{s}': {s}", .{ records_path, @errorName(err) });
         };
-        var ctx = LoadCtx{ .arena = arena, .manifest = &manifest, .counts = counts, .declared = declared, .format_version = manifest.format_version };
+        var ctx = LoadCtx{
+            .arena = arena,
+            .manifest = &manifest,
+            .counts = counts,
+            .declared = declared,
+            .format_version = manifest.format_version,
+            .parse_ctx = undefined,
+        };
+        const parse_ctx = arena.create(ParseCtx) catch return error.InvalidIr;
+        parse_ctx.* = .{ .arena = arena, .format_version = manifest.format_version };
+        ctx.parse_ctx = parse_ctx;
         var lines = std.mem.splitScalar(u8, bytes, '\n');
         var line_no: u32 = 0;
         var last_key: u64 = std.math.maxInt(u64);
@@ -1683,6 +1785,7 @@ pub const Bundle = struct {
             .bases = arena.alloc([]u32, manifest.assemblies.len) catch return error.InvalidIr,
             .rows = undefined,
             .method_owner = &.{},
+            .parse_ctx = parse_ctx,
         };
         for (bundle.bases, 0..) |*base, a| {
             base.* = arena.alloc(u32, max_table) catch return error.InvalidIr;
@@ -1701,9 +1804,6 @@ pub const Bundle = struct {
             for (table_rows) |slot| if (slot == null) return fail("IR row table has an unpopulated global id", .{});
         }
         try bundle.buildMethodOwners();
-        const stable_bundle = arena.create(Bundle) catch return error.InvalidIr;
-        stable_bundle.* = bundle;
-        loaded_bundle = stable_bundle;
         return bundle;
     }
 
@@ -1834,6 +1934,7 @@ pub fn isConstModifier(self: *const Bundle, h: Handle) bool {
     pub fn buildAttrs(self: *const Bundle) LoadError!AttrMap {
         var map: AttrMap = .{};
         const arena = self.arena;
+        const parse_ctx = self.parse_ctx;
         for (self.records) |*r| {
             if (r.kind != .CustomAttribute) continue;
             map.total += 1;
@@ -1850,16 +1951,16 @@ pub fn isConstModifier(self: *const Bundle, h: Handle) bool {
             const fixed = arena.alloc(AttrValue, fixed_items.len) catch return error.InvalidIr;
             for (fixed_items, 0..) |*fv, i| {
                 const fo = &fv.object;
-                const declared = parseTypeUnchecked(fo.getPtr("type").?, r.assembly);
-                fixed[i] = self.attrValue(fo.getPtr("value").?, declared);
+                const declared = parseTypeUnchecked(fo.getPtr("type").?, r.assembly, parse_ctx);
+                fixed[i] = self.attrValue(fo.getPtr("value").?, declared, parse_ctx);
             }
             const named = arena.alloc(NamedArg, named_items.len) catch return error.InvalidIr;
             for (named_items, 0..) |*nv, i| {
                 const no = &nv.object;
-                const declared = parseTypeUnchecked(no.getPtr("type").?, r.assembly);
+                const declared = parseTypeUnchecked(no.getPtr("type").?, r.assembly, parse_ctx);
                 named[i] = .{
                     .name = no.get("name").?.string,
-                    .value = self.attrValue(no.getPtr("value").?, declared),
+                    .value = self.attrValue(no.getPtr("value").?, declared, parse_ctx),
                 };
             }
             const parent = r.handle("parent");
@@ -1889,9 +1990,9 @@ pub fn isConstModifier(self: *const Bundle, h: Handle) bool {
         };
     }
 
-    fn attrValue(self: *const Bundle, v: *const Value, declared: *Type) AttrValue {
+    fn attrValue(self: *const Bundle, v: *const Value, declared: *Type, parse_ctx: *const ParseCtx) AttrValue {
         _ = self;
-        const node = parseValueUnchecked(v);
+        const node = parseValueUnchecked(v, parse_ctx);
         return valueToAttr(node, declared);
     }
 };
@@ -1961,8 +2062,18 @@ test "modified types retain named identity and only compiler const modifiers unw
     try type_ref_obj.put(arena, "namespace", .{ .string = "System.Runtime.CompilerServices" });
     try type_ref_obj.put(arena, "name", .{ .string = "IsConst" });
     try type_ref_obj.put(arena, "resolutionScope", .null);
+    const parse_ctx = try arena.create(ParseCtx);
+    parse_ctx.* = .{ .arena = arena, .format_version = 2 };
     const type_ref_record = try arena.create(Record);
-    type_ref_record.* = .{ .kind = .TypeRef, .table = 1, .assembly = 3, .rid = 7, .obj = type_ref_obj, .where = "test TypeRef" };
+    type_ref_record.* = .{
+        .kind = .TypeRef,
+        .table = 1,
+        .assembly = 3,
+        .rid = 7,
+        .obj = type_ref_obj,
+        .where = "test TypeRef",
+        .ctx = parse_ctx,
+    };
     const type_ref_rows = try arena.alloc(?*const Record, 7);
     @memset(type_ref_rows, null);
     type_ref_rows[6] = type_ref_record;
@@ -1976,9 +2087,8 @@ test "modified types retain named identity and only compiler const modifiers unw
     bundle.* = .{
         .arena = arena, .manifest = manifest, .assemblies = &.{}, .records = &.{},
         .source_to_bundle = source_to_bundle, .bases = bases, .rows = rows.*, .method_owner = &.{},
+        .parse_ctx = parse_ctx,
     };
-    loaded_bundle = bundle;
-    defer loaded_bundle = null;
 
     const modified = try arena.create(Type);
     modified.* = .{ .modified = .{ .required = false, .modifier = modifier_type, .unmodified = inner } };
@@ -1986,17 +2096,81 @@ test "modified types retain named identity and only compiler const modifiers unw
     try std.testing.expectEqual(@as(u32, 3), modified.modified.modifier.typeref.handle.assembly);
     try std.testing.expectEqual(@as(u32, 7), modified.modified.modifier.typeref.handle.rid);
     try std.testing.expect(bundle.isConstModifier(modified.modified.modifier.typeref.handle));
-    const unwrapped = unwrapConst(modified);
+    const unwrapped = unwrapConst(modified, bundle);
     try std.testing.expect(unwrapped.const_);
     try std.testing.expectEqual(inner, unwrapped.inner);
 
     try type_ref_obj.put(arena, "namespace", .{ .string = "Contoso" });
-    const arbitrary = unwrapConst(modified);
+    const arbitrary = unwrapConst(modified, bundle);
     try std.testing.expect(!arbitrary.const_);
     try type_ref_obj.put(arena, "namespace", .{ .string = "System.Runtime.CompilerServices" });
     try type_ref_obj.put(arena, "name", .{ .string = "IsVolatile" });
-    const volatile_result = unwrapConst(modified);
+    const volatile_result = unwrapConst(modified, bundle);
     try std.testing.expect(!volatile_result.const_);
+}
+
+// Loading two bundles in one process must not let one bundle's records
+// answer questions about the other.
+//
+// The loader used to publish the loaded bundle in a process-wide variable,
+// which made a second load silently reinterpret the first bundle's records.
+test "two loaded bundles stay independent" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    const Fixture = struct {
+        fn build(self_arena: std.mem.Allocator, namespace: []const u8, name: []const u8) !*Bundle {
+            const manifest = try self_arena.create(Manifest);
+            manifest.* = .{ .format_version = 2, .schema_version = 2, .records_file = "records.jsonl", .assemblies = &.{}, .total_records = 0 };
+            const rows = try self_arena.create([max_table][]?*const Record);
+            for (rows) |*row| row.* = &.{};
+            const obj = try self_arena.create(ObjectMap);
+            obj.* = .{};
+            try obj.put(self_arena, "namespace", .{ .string = namespace });
+            try obj.put(self_arena, "name", .{ .string = name });
+            try obj.put(self_arena, "resolutionScope", .null);
+            const parse_ctx = try self_arena.create(ParseCtx);
+            parse_ctx.* = .{ .arena = self_arena, .format_version = 2 };
+            const record = try self_arena.create(Record);
+            record.* = .{
+                .kind = .TypeRef,
+                .table = 1,
+                .assembly = 3,
+                .rid = 7,
+                .obj = obj,
+                .where = "test TypeRef",
+                .ctx = parse_ctx,
+            };
+            const type_ref_rows = try self_arena.alloc(?*const Record, 7);
+            @memset(type_ref_rows, null);
+            type_ref_rows[6] = record;
+            rows[1] = type_ref_rows;
+            const bundle = try self_arena.create(Bundle);
+            const source_to_bundle = try self_arena.alloc(u32, 4);
+            source_to_bundle[3] = 0;
+            const bases = try self_arena.alloc([]u32, 1);
+            bases[0] = try self_arena.alloc(u32, max_table);
+            @memset(bases[0], 0);
+            bundle.* = .{
+                .arena = self_arena, .manifest = manifest, .assemblies = &.{}, .records = &.{},
+                .source_to_bundle = source_to_bundle, .bases = bases, .rows = rows.*, .method_owner = &.{},
+                .parse_ctx = parse_ctx,
+            };
+            return bundle;
+        }
+    };
+
+    const first = try Fixture.build(arena, "First.Namespace", "FirstType");
+    const second = try Fixture.build(arena, "Second.Namespace", "SecondType");
+
+    const first_name = first.nameOfHandle(.{ .table = @intFromEnum(Table.TypeRef), .rid = 7, .assembly = 3 });
+    const second_name = second.nameOfHandle(.{ .table = @intFromEnum(Table.TypeRef), .rid = 7, .assembly = 3 });
+
+    try std.testing.expectEqualStrings("First.Namespace", first_name.ns);
+    try std.testing.expectEqualStrings("FirstType", first_name.name);
+    try std.testing.expectEqualStrings("Second.Namespace", second_name.ns);
+    try std.testing.expectEqualStrings("SecondType", second_name.name);
 }
 
 // ---------------------------------------------------------------------------
@@ -2155,4 +2329,173 @@ test "manifest parser rejects an unknown property inside an assembly" {
     defer arena_state.deinit();
     const arena = arena_state.allocator();
     try std.testing.expectError(error.InvalidIr, parseManifest(arena, json));
+}
+
+// ---------------------------------------------------------------------------
+// Record validation: table-driven negative cases.
+//
+// The strict loader is the only thing between a corrupt or hostile IR file and
+// the generator. Every rejection it promises is pinned here, because a shape
+// that slips through becomes a panic, an `@intCast` overflow or a silently
+// misinterpreted declaration downstream.
+// ---------------------------------------------------------------------------
+
+/// A manifest with one assembly, used as the base for the record cases.
+const one_assembly_manifest_json =
+    \\{"format":"winmd-ir","schemaVersion":2,"formatVersion":2,"recordsFile":"records.jsonl","assemblies":[{"index":0,"identityKey":"A","name":"N","version":"1.0.0.0","culture":null,"publicKeyToken":null,"publicKeyHex":null,"flags":0,"hashAlgorithm":"sha256","path":"a.winmd","fileSize":10,"sha256":"00","recordCount":0,"module":{"name":"a.dll","generation":0,"mvid":"m","generationId":"g","baseGenerationId":"b"},"tables":[]}],"totals":{"records":0,"byTable":[]}}
+;
+
+/// Validate one IR record against a table layout.
+///
+/// The declared row counts are what the loader compares a record against, so
+/// a test can state exactly which table the record is supposed to address.
+/// `parseRecord` runs the same validation the bundle loader runs, so a case
+/// that is rejected here is rejected by the loader too.
+fn validateRecordJson(
+    arena: std.mem.Allocator,
+    json: []const u8,
+    declared: [max_table]u32,
+) (LoadError || std.mem.Allocator.Error)!Record {
+    const parsed_manifest = try parseManifest(arena, one_assembly_manifest_json);
+    const manifest = try arena.create(Manifest);
+    manifest.* = parsed_manifest;
+
+    const counts = try arena.alloc([max_table]u32, 1);
+    @memset(counts, std.mem.zeroes([max_table]u32));
+    const declared_rows = try arena.alloc([max_table]u32, 1);
+    declared_rows[0] = declared;
+
+    const parse_ctx = try arena.create(ParseCtx);
+    parse_ctx.* = .{ .arena = arena, .format_version = 2 };
+
+    var ctx = LoadCtx{
+        .arena = arena,
+        .manifest = manifest,
+        .counts = counts,
+        .declared = declared_rows,
+        .format_version = 2,
+        .parse_ctx = parse_ctx,
+    };
+
+    const value = std.json.parseFromSliceLeaky(Value, arena, json, .{
+        .allocate = .alloc_always,
+        .parse_numbers = true,
+    }) catch return error.InvalidIr;
+    const stable = try arena.create(Value);
+    stable.* = value;
+
+    return parseRecord(arena, stable, &ctx);
+}
+
+/// A table layout with three Field rows and one row in every other table.
+fn testTableLayout() [max_table]u32 {
+    var declared: [max_table]u32 = std.mem.zeroes([max_table]u32);
+    declared[@intFromEnum(Table.TypeDef)] = 1;
+    declared[@intFromEnum(Table.Field)] = 3;
+    declared[@intFromEnum(Table.MethodDef)] = 1;
+    declared[@intFromEnum(Table.Param)] = 1;
+    declared[@intFromEnum(Table.MemberRef)] = 1;
+    declared[@intFromEnum(Table.Constant)] = 1;
+    return declared;
+}
+
+test "record validation rejects a range that leaves the addressed table" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    // The TypeDef declares a field range of 10 rows, but the assembly only
+    // has 3 Field rows. The loader must reject it instead of reading rows of
+    // another table.
+    const records =
+        \\{"kind":"TypeDef","table":2,"assembly":0,"rid":1,"name":"T","namespace":"N","attributes":0,"baseType":null,"fieldRange":{"start":1,"count":10},"methodRange":{"start":1,"count":0}}
+    ;
+    try std.testing.expectError(
+        error.InvalidIr,
+        validateRecordJson(arena, records, testTableLayout()),
+    );
+}
+
+test "record validation rejects a range whose start plus count overflows" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    const records =
+        \\{"kind":"TypeDef","table":2,"assembly":0,"rid":1,"name":"T","namespace":"N","attributes":0,"baseType":null,"fieldRange":{"start":4294967295,"count":10},"methodRange":{"start":1,"count":0}}
+    ;
+    try std.testing.expectError(
+        error.InvalidIr,
+        validateRecordJson(arena, records, testTableLayout()),
+    );
+}
+
+test "record validation rejects a non-empty range that starts at zero" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    const records =
+        \\{"kind":"TypeDef","table":2,"assembly":0,"rid":1,"name":"T","namespace":"N","attributes":0,"baseType":null,"fieldRange":{"start":0,"count":2},"methodRange":{"start":1,"count":0}}
+    ;
+    try std.testing.expectError(
+        error.InvalidIr,
+        validateRecordJson(arena, records, testTableLayout()),
+    );
+}
+
+test "record validation rejects an unknown signature kind" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    const records =
+        \\{"kind":"MemberRef","table":10,"assembly":0,"rid":1,"parent":null,"name":"M","signatureKind":"not-a-kind","signature":{"kind":"primitive","code":12,"name":"I4"}}
+    ;
+    try std.testing.expectError(
+        error.InvalidIr,
+        validateRecordJson(arena, records, testTableLayout()),
+    );
+}
+
+test "record validation rejects an out-of-range char code" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    const records =
+        \\{"kind":"Constant","table":11,"assembly":0,"rid":1,"parent":null,"typeCode":2,"typeName":"System.Char","value":{"kind":"char","code":70000,"value":"x"}}
+    ;
+    try std.testing.expectError(
+        error.InvalidIr,
+        validateRecordJson(arena, records, testTableLayout()),
+    );
+}
+
+test "record validation rejects a handle that points past the declared rows" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    const records =
+        \\{"kind":"TypeDef","table":2,"assembly":0,"rid":1,"name":"T","namespace":"N","attributes":0,"baseType":{"table":2,"rid":99},"fieldRange":{"start":1,"count":1},"methodRange":{"start":1,"count":0}}
+    ;
+    try std.testing.expectError(
+        error.InvalidIr,
+        validateRecordJson(arena, records, testTableLayout()),
+    );
+}
+
+// A range that fits must still be accepted, so the negative cases above prove
+// the new bound check rejects exactly the broken ranges and nothing else.
+test "record validation accepts a range that fits the addressed table" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    const records =
+        \\{"kind":"TypeDef","table":2,"assembly":0,"rid":1,"name":"T","namespace":"N","attributes":0,"baseType":null,"fieldRange":{"start":1,"count":3},"methodRange":{"start":1,"count":0}}
+    ;
+    const record = try validateRecordJson(arena, records, testTableLayout());
+    try std.testing.expectEqual(@as(u32, 1), record.rid);
 }
