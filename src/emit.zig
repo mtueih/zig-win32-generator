@@ -20,6 +20,7 @@ pub const Options = struct {
     metadata_version: []const u8 = "unknown",
     api_report: ?[]const u8 = null,
     generation_report: ?[]const u8 = null,
+    abi_manifest: ?[]const u8 = null,
     runtime_file: []const u8 = "runtime/zig.zig",
 };
 
@@ -1437,6 +1438,162 @@ fn archGuard(arena: std.mem.Allocator, bits: u8) ArchGuard {
     open.appendSlice(arena, "else => false }) {") catch oom.fail();
     return .{ .open = open.items, .close = "}" };
 }
+
+// ---------------------------------------------------------------------------
+// Exhaustive ABI manifest.
+//
+// The layout assertions emitted into the generated tree prove that the
+// generator's model agrees with the Zig compiler. They do not compare the
+// model with the Windows SDK, because the SDK is not part of the Zig build.
+//
+// This manifest closes that gap. It states, for every generated record and
+// every architecture, the size, the alignment and the offset of every field,
+// together with the C name the SDK is expected to use. The ABI check turns
+// the manifest into C `_Static_assert`s and compiles them against the SDK
+// headers, so the comparison covers every record instead of a curated sample.
+//
+// The manifest is a report, not a source of truth: the Zig compiler still
+// decides the layout of the generated tree, and this file only records what
+// the generator believes that layout is.
+// ---------------------------------------------------------------------------
+
+/// One field's predicted layout fact, as the manifest records it.
+const AbiField = struct {
+    /// The field name in the generated Zig declaration.
+    name: []const u8,
+    /// The field name the SDK declaration is expected to use.
+    c_name: []const u8,
+    /// Predicted byte offset of the field inside the record.
+    offset: u32,
+};
+
+/// One record's predicted layout fact, as the manifest records it.
+const AbiRecord = struct {
+    /// The namespace the record is generated in. Several namespaces declare a
+    /// record with the same short name and a different layout, so the name
+    /// alone is not an identity.
+    namespace: []const u8,
+    /// The generated Zig declaration name, without any namespace prefix.
+    name: []const u8,
+    /// The C type name the SDK is expected to declare.
+    c_name: []const u8,
+    /// Architectures this prediction applies to.
+    arch: u8,
+    /// Predicted size in bytes.
+    size: u32,
+    /// Predicted alignment in bytes.
+    alignment: u32,
+    /// Predicted field offsets, in declaration order.
+    fields: []const AbiField,
+    /// True when the record is emitted as a union rather than a struct.
+    is_union: bool,
+};
+
+/// Collect every record's predicted layout, for the exhaustive ABI check.
+fn collectAbiRecords(arena: std.mem.Allocator, db: *lower.Db) ![]AbiRecord {
+    var out: std.ArrayList(AbiRecord) = .empty;
+    // A variant can cover several architectures, and x86_64 and aarch64 share
+    // a pointer width but not their nested declarations, so each architecture
+    // is predicted on its own.
+    const arch_targets = [_]struct { bits: u8, pointer_bytes: u32 }{
+        .{ .bits = lower.ARCH_X86, .pointer_bytes = 4 },
+        .{ .bits = lower.ARCH_X64, .pointer_bytes = 8 },
+        .{ .bits = lower.ARCH_ARM64, .pointer_bytes = 8 },
+    };
+    for (db.namespaces) |nsi| {
+        // Grouping is per namespace, never global: `Color` exists in both
+        // GdiPlus and ColorSystem with different layouts, and merging them
+        // would assert one namespace's layout against the other's C type.
+        var groups: std.StringHashMapUnmanaged(std.ArrayListUnmanaged(u32)) = .{};
+        var names: std.ArrayList([]const u8) = .empty;
+        for (nsi.decl_types.items) |td| {
+            if (db.kind[td] != .record) continue;
+            const nm = db.short[td];
+            const gop = try groups.getOrPut(arena, nm);
+            if (!gop.found_existing) {
+                gop.value_ptr.* = .empty;
+                try names.append(arena, nm);
+            }
+            try gop.value_ptr.append(arena, td);
+        }
+        std.mem.sort([]const u8, names.items, {}, struct {
+            fn less(_: void, a: []const u8, b: []const u8) bool {
+                return std.mem.lessThan(u8, a, b);
+            }
+        }.less);
+
+        for (names.items) |nm| {
+            const list = groups.get(nm).?.items;
+            for (list) |td| {
+                const bits = db.arch[td];
+                for (arch_targets) |at| {
+                    if ((bits & at.bits) == 0) continue;
+                    const prediction = layout.predictRecordFor(db, td, at.pointer_bytes, at.bits);
+                    var fields: std.ArrayList(AbiField) = .empty;
+                    for (prediction.fields) |f| {
+                        try fields.append(arena, .{
+                            .name = f.name,
+                            // The SDK uses the metadata name for the field. The
+                            // generator escapes identifiers only when Zig
+                            // requires it, so the C name is the raw metadata name.
+                            .c_name = f.name,
+                            .offset = f.offset,
+                        });
+                    }
+                    try out.append(arena, .{
+                        .namespace = nsi.full,
+                        .name = overrides.typeRename(nm),
+                        .c_name = nm,
+                        .arch = at.bits,
+                        .size = prediction.size,
+                        .alignment = prediction.alignment,
+                        .fields = fields.items,
+                        .is_union = prediction.is_union,
+                    });
+                }
+            }
+        }
+    }
+    return out.items;
+}
+
+/// Write the exhaustive ABI manifest.
+///
+/// The manifest is JSON: one object listing every record's predicted layout,
+/// in a stable order, so that it can be diffed between runs and compared
+/// across metadata releases.
+fn writeAbiManifest(arena: std.mem.Allocator, io: std.Io, path: []const u8, db: *lower.Db) !void {
+    const records = try collectAbiRecords(arena, db);
+    var out: std.ArrayList(u8) = .empty;
+    try out.appendSlice(arena, "{\"schema\":\"win32zig-abi-manifest-v1\",\"records\":[");
+    for (records, 0..) |r, i| {
+        if (i > 0) try out.append(arena, ',');
+        try out.appendSlice(arena, "{\"namespace\":");
+        try out.appendSlice(arena, jsonString(arena, r.namespace));
+        try out.appendSlice(arena, ",\"name\":");
+        try out.appendSlice(arena, jsonString(arena, r.name));
+        try out.appendSlice(arena, ",\"cName\":");
+        try out.appendSlice(arena, jsonString(arena, r.c_name));
+        out.print(arena, ",\"arch\":{d}", .{r.arch}) catch oom.fail();
+        out.print(arena, ",\"size\":{d}", .{r.size}) catch oom.fail();
+        out.print(arena, ",\"alignment\":{d}", .{r.alignment}) catch oom.fail();
+        out.print(arena, ",\"isUnion\":{s}", .{if (r.is_union) "true" else "false"}) catch oom.fail();
+        try out.appendSlice(arena, ",\"fields\":[");
+        for (r.fields, 0..) |f, fi| {
+            if (fi > 0) try out.append(arena, ',');
+            try out.appendSlice(arena, "{\"name\":");
+            try out.appendSlice(arena, jsonString(arena, f.name));
+            try out.appendSlice(arena, ",\"cName\":");
+            try out.appendSlice(arena, jsonString(arena, f.c_name));
+            out.print(arena, ",\"offset\":{d}}}", .{f.offset}) catch oom.fail();
+        }
+        try out.appendSlice(arena, "]}");
+    }
+    try out.appendSlice(arena, "]}\n");
+    if (std.mem.lastIndexOfScalar(u8, path, '/')) |slash| try std.Io.Dir.cwd().createDirPath(io, path[0..slash]);
+    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = out.items });
+}
+
 // ---------------------------------------------------------------------------
 // API inventory report.
 // ---------------------------------------------------------------------------
@@ -1983,6 +2140,7 @@ pub fn generate(arena: std.mem.Allocator, io: std.Io, db: *lower.Db, opts: Optio
     // replaced in place.
     if (opts.api_report) |path| try writeApiReport(arena, io, path, db);
     if (opts.generation_report) |path| try writeGenerationReport(arena, io, path, db, stats);
+    if (opts.abi_manifest) |path| try writeAbiManifest(arena, io, path, db);
 
     // A failed run must not replace a good tree with a partial one.
     if (db.failures != 0) return error.UnresolvedNamedType;

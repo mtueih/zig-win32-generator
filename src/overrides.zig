@@ -125,13 +125,38 @@ pub fn isSupportedUnmanagedCallconv(value: u64) bool {
 }
 
 /// Audited SDK layout facts absent from the pinned metadata's ClassLayout rows.
-/// M128A is DECLSPEC_ALIGN(16) in winnt.h for both x86 and x64. Keep this
-/// closed list namespace-qualified; it is not a general name-based heuristic.
+///
+/// The metadata does not carry `DECLSPEC_ALIGN`, so a record the SDK declares
+/// with an explicit alignment gets the alignment its fields imply instead.
+/// That is an ABI defect, not a cosmetic difference: the SDK allocates and
+/// accesses such a record with the declared alignment.
+///
+/// Every entry here was read out of the Windows SDK headers and confirmed by
+/// the exhaustive ABI check (`tools/Test-AbiExhaustive.ps1`), which compares
+/// the generated layout against the SDK for every record rather than a
+/// curated sample. The list stays closed and namespace-qualified; it is not
+/// a general name-based heuristic.
 pub fn recordAlignment(ns: []const u8, name: []const u8) ?u32 {
-    if (eql(ns, "Windows.Win32.System.Diagnostics.Debug") and eql(name, "M128A")) return 16;
-    // ARM64_NT_NEON128 is the same 16-byte SDK vector slot. Its metadata union
-    // contains a two-double array but omits the SDK's DECLSPEC_ALIGN(16).
-    if (eql(ns, "Windows.Win32.System.Diagnostics.Debug") and eql(name, "ARM64_NT_NEON128")) return 16;
+    const entries = [_][3][]const u8{
+        // `winnt.h`: DECLSPEC_ALIGN(16) vector and context slots.
+        .{ "Windows.Win32.System.Diagnostics.Debug", "M128A", "16" },
+        // ARM64_NT_NEON128 is the same 16-byte SDK vector slot. Its metadata
+        // union contains a two-double array but omits the SDK's
+        // DECLSPEC_ALIGN(16).
+        .{ "Windows.Win32.System.Diagnostics.Debug", "ARM64_NT_NEON128", "16" },
+        .{ "Windows.Win32.System.Diagnostics.Debug", "XSAVE_FORMAT", "16" },
+        // `winnt.h`: an SLIST entry must be 16-byte aligned on Win64, which
+        // is why the SDK has a separate type for it and does not use
+        // SINGLE_LIST_ENTRY.
+        .{ "Windows.Win32.System.Kernel", "SLIST_ENTRY", "16" },
+        .{ "Windows.Win32.System.Kernel", "SLIST_HEADER", "16" },
+        // `winnt.h`: DECLSPEC_ALIGN(16) on the 64-bit memory information
+        // record.
+        .{ "Windows.Win32.System.Memory", "MEMORY_BASIC_INFORMATION64", "16" },
+    };
+    for (entries) |e| {
+        if (eql(ns, e[0]) and eql(name, e[1])) return std.fmt.parseInt(u32, e[2], 10) catch unreachable;
+    }
     return null;
 }
 
@@ -243,3 +268,5 @@ test "ImplMap calling convention maps to the right Zig convention" {
     try std.testing.expect(std.mem.indexOf(u8, callconvFromImplMap(.thiscall), ".x86_thiscall") != null);
     try std.testing.expect(std.mem.indexOf(u8, callconvFromImplMap(.fastcall), ".x86_fastcall") != null);
 }
+
+

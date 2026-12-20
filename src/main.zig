@@ -17,6 +17,7 @@ fn usage() noreturn {
             "  --out                destination library root (writes only src/**)\n" ++
             "  --api-report         optional JSON API inventory outside the library tree\n" ++
             "  --generation-report  optional JSON generation report outside the library tree\n" ++
+            "  --abi-manifest       optional JSON ABI manifest outside the library tree\n" ++
             "  --find               print matching TypeDefs from the IR and exit\n",
         .{},
     );
@@ -37,6 +38,7 @@ pub fn main(init: std.process.Init.Minimal) !void {
     var out_dir: ?[]const u8 = null;
     var api_report: ?[]const u8 = null;
     var generation_report: ?[]const u8 = null;
+    var abi_manifest: ?[]const u8 = null;
     var find_name: ?[]const u8 = null;
     while (it.next()) |arg| {
         if (std.mem.eql(u8, arg, "--ir")) {
@@ -47,6 +49,8 @@ pub fn main(init: std.process.Init.Minimal) !void {
             api_report = it.next() orelse usage();
         } else if (std.mem.eql(u8, arg, "--generation-report")) {
             generation_report = it.next() orelse usage();
+        } else if (std.mem.eql(u8, arg, "--abi-manifest")) {
+            abi_manifest = it.next() orelse usage();
         } else if (std.mem.eql(u8, arg, "--find")) {
             find_name = it.next() orelse usage();
         } else {
@@ -86,6 +90,7 @@ pub fn main(init: std.process.Init.Minimal) !void {
         .out_dir = out_dir.?,
         .api_report = api_report,
         .generation_report = generation_report,
+        .abi_manifest = abi_manifest,
     };
     const stats = emit.generate(arena, io, &db, opts) catch |err| {
         // The failure kinds are distinct so a caller can tell an unusable IR

@@ -73,7 +73,8 @@ try {
         '--ir', $IrDir,
         '--out', $LibraryDir,
         '--api-report', (Join-Path $ReportDir 'api.json'),
-        '--generation-report', (Join-Path $ReportDir 'generation.json')
+        '--generation-report', (Join-Path $ReportDir 'generation.json'),
+        '--abi-manifest', (Join-Path $ReportDir 'abi-manifest.json')
     )
 } finally {
     Pop-Location

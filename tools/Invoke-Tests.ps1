@@ -177,6 +177,15 @@ try {
     & (Join-Path $PSScriptRoot 'Test-Abi.ps1') -BindingsDir $verifyPackage
     if ($LASTEXITCODE -ne 0) { throw 'ABI check failed' }
 
+    # The exhaustive ABI check compares every generated record against the SDK
+    # headers, not just the curated sample. It needs the manifest the pipeline
+    # wrote, and it uses the same header set as the curated check, so the two
+    # agree on what the SDK declares.
+    & (Join-Path $PSScriptRoot 'Test-AbiExhaustive.ps1') `
+        -ManifestPath (Join-Path $root 'zig-out/reports/abi-manifest.json') `
+        -ReportPath (Join-Path $root 'zig-out/reports/abi-exhaustive.json')
+    if ($LASTEXITCODE -ne 0) { throw 'exhaustive ABI check failed' }
+
     $runtimeDir = Join-Path $verifyPackage 'src'
     $dst = Join-Path $runtimeDir '_runtime_test.zig'
     $exe = Join-Path $runtimeDir '_runtime_test.exe'
