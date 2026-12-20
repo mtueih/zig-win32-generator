@@ -127,6 +127,11 @@ function Copy-PackageForVerification {
     }
 }
 
+# The generator's source-level Zig tests are part of every verification tier.
+# Running them before the full pipeline keeps regressions in the IR loader,
+# layout model, and overrides visible without depending on generated output.
+Invoke-Native 'zig' @('build', 'unit')
+
 & (Join-Path $PSScriptRoot 'Invoke-Win32Pipeline.ps1') | Out-Null
 if ($LASTEXITCODE -ne 0) { throw 'win32 pipeline failed' }
 

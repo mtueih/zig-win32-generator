@@ -46,6 +46,28 @@ pub fn build(b: *std.Build) void {
     });
     b.installArtifact(exe);
 
+    const unit_tests = b.addTest(.{
+        .name = "win32zig-unit-tests",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/unit_tests.zig"),
+            .target = b.graph.host,
+            .optimize = optimize,
+        }),
+    });
+    const run_unit_tests = b.addRunArtifact(unit_tests);
+    const runtime_tests = b.addTest(.{
+        .name = "win32-runtime-unit-tests",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("runtime/zig.zig"),
+            .target = b.graph.host,
+            .optimize = optimize,
+        }),
+    });
+    const run_runtime_tests = b.addRunArtifact(runtime_tests);
+    const unit_step = b.step("unit", "Run source-level Zig unit tests");
+    unit_step.dependOn(&run_unit_tests.step);
+    unit_step.dependOn(&run_runtime_tests.step);
+
     const build_step = b.step("build", "Build the win32zig generator");
     build_step.dependOn(b.getInstallStep());
 
