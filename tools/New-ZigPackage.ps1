@@ -19,6 +19,8 @@ param(
     [Parameter(Mandatory = $true)]
     [string]$MinimumZigVersion,
 
+    [string]$IrDir,
+
     [string]$LockPath = (Join-Path (Split-Path -Parent $PSScriptRoot) 'lock.json')
 )
 
@@ -97,6 +99,39 @@ function Replace-OutputDirectory {
         throw "OutputDir '$OutputPath' exists and is not a directory"
     }
     Move-WithRetry -From $StagingPath -To $OutputPath
+}
+
+function Get-GeneratorCommit {
+    <#
+    .SYNOPSIS
+    Returns the commit of the generator that produced the package.
+    #>
+    $repositoryRoot = Split-Path -Parent $PSScriptRoot
+    try {
+        $head = & git -C $repositoryRoot rev-parse HEAD 2>$null
+        if ($LASTEXITCODE -eq 0 -and $head -match '^[0-9a-f]{40}$') {
+            return $head
+        }
+    } catch {
+        # A source tree without git is not an error: the provenance field is
+        # then simply unknown.
+    }
+    return 'unknown'
+}
+
+function Get-IrHash {
+    <#
+    .SYNOPSIS
+    Returns the SHA-256 of an IR file, or 'unknown' when it is not available.
+    #>
+    param(
+        [string]$IrDir,
+        [string]$Name
+    )
+    if ([string]::IsNullOrWhiteSpace($IrDir)) { return 'unknown' }
+    $path = Join-Path $IrDir $Name
+    if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { return 'unknown' }
+    return (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()
 }
 
 if ($Name -notmatch '^[A-Za-z_][A-Za-z0-9_]*$') {
@@ -180,14 +215,21 @@ try {
     }
     [System.IO.File]::WriteAllText((Join-Path $stagingPath 'build.zig'), $buildText, $encoding)
     [System.IO.File]::WriteAllText((Join-Path $stagingPath 'build.zig.zon'), $zonText, $encoding)
-    $manifest = [ordered]@{
+
+    # Provenance: a downstream consumer has to be able to tell which generator
+    # commit and which IR produced the package, not only which metadata
+    # release it was derived from.
+    $provenance = [ordered]@{
         bindingVersion = $Version
         metadataVersion = $metadataVersion
         zigVersion = $zigVersion
         nupkgSha256 = $nupkgSha256
         irSchemaVersion = 2
+        generatorCommit = Get-GeneratorCommit
+        irManifestSha256 = Get-IrHash -IrDir $IrDir -Name 'manifest.json'
+        irRecordsSha256 = Get-IrHash -IrDir $IrDir -Name 'records.jsonl'
     }
-    $manifestText = (($manifest | ConvertTo-Json -Depth 3) -replace "`r`n?", "`n") + "`n"
+    $manifestText = (($provenance | ConvertTo-Json -Depth 3) -replace "`r`n?", "`n") + "`n"
     [System.IO.File]::WriteAllText((Join-Path $stagingPath 'win32-manifest.json'), $manifestText, $encoding)
     [System.IO.File]::Copy($licensePath, (Join-Path $stagingPath 'LICENSE'), $false)
     [System.IO.File]::Copy($noticesPath, (Join-Path $stagingPath 'THIRD-PARTY-NOTICES.md'), $false)

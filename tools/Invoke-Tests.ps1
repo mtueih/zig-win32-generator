@@ -147,7 +147,7 @@ if ($Determinism) {
         & (Join-Path $PSScriptRoot 'New-ZigPackage.ps1') `
             -LibraryDir $other -OutputDir $otherPackage -Name 'win32' `
             -Version $lock.BindingVersion -Fingerprint '0xb50ba1d100000001' `
-            -MinimumZigVersion $lock.ZigVersion
+            -MinimumZigVersion $lock.ZigVersion -IrDir $irDir
         & (Join-Path $PSScriptRoot 'Test-PackageHygiene.ps1') -PackageDir $otherPackage | Out-Null
         Compare-PackageTrees -A $packageDir -B $otherPackage
     } finally {
@@ -190,7 +190,12 @@ try {
     }
 } finally {
     if (Test-Path -LiteralPath $verifyPackage) { Remove-Item -LiteralPath $verifyPackage -Recurse -Force }
-    if (Test-Path -LiteralPath $verifyRoot -PathType Container -and @(Get-ChildItem -LiteralPath $verifyRoot -Force).Count -eq 0) {
+    # `Test-Path` takes `-PathType` and the path, so the emptiness test has to
+    # be a separate condition. Combining them with `-and` made PowerShell read
+    # `and` as a parameter name, and the script failed in its cleanup block
+    # after every successful run.
+    if ((Test-Path -LiteralPath $verifyRoot -PathType Container) -and
+        @(Get-ChildItem -LiteralPath $verifyRoot -Force).Count -eq 0) {
         Remove-Item -LiteralPath $verifyRoot -Force
     }
     $packageAfter = Get-PackageSnapshot -Base $packageDir

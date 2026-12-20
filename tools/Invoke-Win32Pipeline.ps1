@@ -83,7 +83,8 @@ if (-not $SkipPackage) {
     & (Join-Path $PSScriptRoot 'New-ZigPackage.ps1') `
         -LibraryDir $LibraryDir -OutputDir $PackageDir `
         -Name 'win32' -Version $lock.BindingVersion `
-        -Fingerprint '0xb50ba1d100000001' -MinimumZigVersion $zigVersion -LockPath $LockPath
+        -Fingerprint '0xb50ba1d100000001' -MinimumZigVersion $zigVersion `
+        -IrDir $IrDir -LockPath $LockPath
 }
 
 Write-Output $PackageDir

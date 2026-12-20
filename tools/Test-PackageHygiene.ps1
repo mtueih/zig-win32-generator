@@ -58,7 +58,10 @@ if ($badFiles.Count -gt 0) {
 
 $manifestPath = Join-Path $packagePath 'win32-manifest.json'
 $manifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
-$expectedManifestKeys = @('bindingVersion', 'metadataVersion', 'zigVersion', 'nupkgSha256', 'irSchemaVersion')
+$expectedManifestKeys = @(
+    'bindingVersion', 'metadataVersion', 'zigVersion', 'nupkgSha256', 'irSchemaVersion',
+    'generatorCommit', 'irManifestSha256', 'irRecordsSha256'
+)
 $actualManifestKeys = @($manifest.PSObject.Properties.Name)
 if (($actualManifestKeys -join '|') -cne ($expectedManifestKeys -join '|')) {
     throw "manifest has unexpected fields: $($actualManifestKeys -join ', ')"
@@ -69,6 +72,15 @@ if ([string]$manifest.bindingVersion -notmatch '^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A
     [string]$manifest.nupkgSha256 -notmatch '^[0-9a-f]{64}$' -or
     [int]$manifest.irSchemaVersion -ne 2) {
     throw 'package manifest contains invalid or unsupported version metadata'
+}
+if ([string]$manifest.generatorCommit -notmatch '^(?:[0-9a-f]{40}|unknown)$') {
+    throw "package manifest generatorCommit is not a commit SHA: '$($manifest.generatorCommit)'"
+}
+foreach ($hashField in @('irManifestSha256', 'irRecordsSha256')) {
+    $value = [string]$manifest.$hashField
+    if ($value -notmatch '^(?:[0-9a-f]{64}|unknown)$') {
+        throw "package manifest $hashField is not a SHA-256: '$value'"
+    }
 }
 
 Write-Output "package hygiene OK: $($expectedRootEntries.Count) root entries, $sourceCount Zig sources"

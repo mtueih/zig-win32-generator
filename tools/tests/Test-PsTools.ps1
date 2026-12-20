@@ -361,6 +361,25 @@ try {
             Assert-Equal ([string]$manifest.nupkgSha256) $pinnedHash 'manifest nupkg hash mismatch'
             Assert-Equal ([int]$manifest.irSchemaVersion) 2 'manifest IR schema version mismatch'
             Assert-True ($manifestText -notmatch '(?i)generatedAt|timestamp|date') 'manifest must not contain a timestamp'
+            # Provenance: the generator commit and the IR hashes have to be
+            # present and well formed, so a downstream consumer can tell which
+            # generator produced the package.
+            Assert-True ([string]$manifest.generatorCommit -match '^(?:[0-9a-f]{40}|unknown)$') 'manifest generatorCommit is not a commit SHA'
+            foreach ($hashField in @('irManifestSha256', 'irRecordsSha256')) {
+                Assert-True ([string]$manifest.$hashField -match '^(?:[0-9a-f]{64}|unknown)$') "manifest $hashField is not a SHA-256"
+            }
+
+            # A package built from a named IR directory records that IR's
+            # hashes, so two packages built from different IR differ.
+            $irDir = Join-Path $root 'ir'
+            [void][System.IO.Directory]::CreateDirectory($irDir)
+            [System.IO.File]::WriteAllText((Join-Path $irDir 'manifest.json'), '{"format":"winmd-ir"}')
+            [System.IO.File]::WriteAllText((Join-Path $irDir 'records.jsonl'), "{`n")
+            $withIr = Invoke-Tool 'New-ZigPackage.ps1' -Arguments ($pkgArgs + @('-OutputDir', (Join-Path $root 'toy-ir'), '-IrDir', $irDir))
+            Assert-True ($withIr.ExitCode -eq 0) "package generation with IR provenance failed: $($withIr.Stderr)"
+            $irManifest = Get-Content -LiteralPath (Join-Path $root 'toy-ir/win32-manifest.json') -Raw | ConvertFrom-Json
+            Assert-Equal ([string]$irManifest.irManifestSha256) (Get-Sha256 -Path (Join-Path $irDir 'manifest.json')) 'manifest IR manifest hash mismatch'
+            Assert-Equal ([string]$irManifest.irRecordsSha256) (Get-Sha256 -Path (Join-Path $irDir 'records.jsonl')) 'manifest IR records hash mismatch'
 
             # Replacing an existing output must be atomic and leave no stale files.
             [System.IO.File]::WriteAllText((Join-Path $out1 'stale.txt'), 'old output')
