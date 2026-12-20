@@ -161,8 +161,8 @@ internal static class AssemblyLoader
     public static string Str(MetadataReader reader, StringHandle handle) =>
         handle.IsNil ? "" : reader.GetString(handle);
 
-    public static string FormatVersion(Version? version) =>
-        version is null ? "0.0.0.0" : $"{version.Major}.{version.Minor}.{version.Build}.{version.Revision}";
+    /// <summary>Version formatting is the single rule in <see cref="AssemblyIdentityMatcher.NormalizeVersion"/>.</summary>
+    public static string FormatVersion(Version? version) => AssemblyIdentityMatcher.NormalizeVersion(version);
 
     public static string GuidString(MetadataReader reader, GuidHandle handle) =>
         handle.IsNil ? "" : reader.GetGuid(handle).ToString("D").ToLowerInvariant();

@@ -40,6 +40,42 @@ whole export. Assemblies are sorted by `(name, version, culture, publicKeyToken,
 module-only files fall back to their file name. Public key tokens for full public keys are the
 standard reversed low 8 bytes of SHA-256/SHA-1 (SHA-1 per ECMA).
 
+### Manifest path containment
+
+Each `"path"` must be relative to the manifest directory and stay inside it. The following are
+rejected with a specific error naming the manifest and the offending path:
+
+- rooted or absolute paths (drive-qualified, UNC `\\server\share`, extended-length `\\?\`, or any
+  other rooted form);
+- any path segment equal to `..`, or a resolved full path that falls outside the manifest
+  directory (compared case-insensitively, since the tool targets Windows);
+- any segment containing `:` (drive letter or NTFS alternate data stream);
+- any segment ending in `.` or a space (Windows normalizes those away);
+- any segment that is a reserved DOS device name — `CON`, `PRN`, `AUX`, `NUL`, `COM1`..`COM9`,
+  `LPT1`..`LPT9` — with or without an extension such as `CON.txt` (matched case-insensitively).
+
+A legitimate relative path, including one in a subdirectory below the manifest directory, loads
+normally. The SHA-256 and declared-size checks still run afterwards and are unchanged.
+
+## Assembly identity matching
+
+Every assembly-identity comparison in the exporter (enum-identity resolution and TypeRef scope
+lookup) goes through one rule set, so the semantics are consistent and documented:
+
+- **Simple name**: `StringComparison.Ordinal` — metadata simple names are case-sensitive.
+- **Culture**: `null` and `""` both mean "neutral"; otherwise `StringComparison.OrdinalIgnoreCase`
+  (culture names are case-insensitive), so `null` and `""` are equal.
+- **Public key token**: `StringComparison.OrdinalIgnoreCase` (it is hexadecimal); `null` and `""`
+  (unsigned) are equal.
+- **Version**: normalized to the 4-part numeric form `M.m.r.b`. An absent version (a `null`
+  `Version` or missing text) is the unspecified `0.0.0.0`, so it compares equal to an explicit
+  `0.0.0.0`; a one- to four-part numeric text is expanded with zeros.
+
+In a requested identity, a null component means "any" and an empty string is a concrete value (the
+neutral culture or the unsigned token). Garbage version text never matches. `FormatVersion` and the
+manifest writer use the same normalization helper, so an absent version and `0.0.0.0` are formatted
+identically.
+
 ## Output
 
 `<ir-dir>/manifest.json` and `<ir-dir>/records.jsonl` (UTF-8, LF, no indentation in records).
@@ -126,7 +162,8 @@ records as that primitive value (no declared-object marker survives decoding).
 Each CustomAttribute record also has `parent`, `constructor`, `blobOffset`, `blobLength`,
 `blobSha256`. Any decode error is a contextual exception including constructor token and blob
 offset — never skipped. Enum underlying widths are resolved only from the input winmds. For
-serialized reflection names, assembly-qualified identities must match an input assembly exactly;
+serialized reflection names, assembly-qualified identities must match an input assembly exactly
+(using the one documented identity rule set above);
 legacy unqualified names are accepted only for a unique input TypeDef. External BCL enums are
 resolved from a closed, audited whitelist matched by exact AssemblyRef identity; no runtime
 assembly loading or `AppDomain` scanning is performed. No references are rewritten or merged in
@@ -214,7 +251,11 @@ dotnet run --project exporter/WinmdExporter -c Release -- --self-test
 
 The harness generates real winmds with `MetadataBuilder` (no test packages), asserts the IR schema,
 signatures, constants, attributes, layout/marshal/security tables, projection-disabled behavior,
-determinism under reversed manifest order, and negative cases (malformed manifest, missing input,
+determinism under reversed manifest order, manifest path containment (escaping `..`, reserved DOS
+device names, UNC/drive/ADS/trailing-dot paths rejected; legitimate and nested relative paths
+accepted), the unified assembly-identity matcher (case-sensitive names, case-insensitive cultures
+and tokens, `null` == `""`, absent version == `0.0.0.0`, partial version text expansion), and
+negative cases (malformed manifest, missing input,
 size/hash mismatch, truncated PE, malformed custom attribute, malformed TypeSpec, non-empty EncLog).
 It also re-exports the real `zig-out/winmd/assemblies.json` when present and checks its record count.
 

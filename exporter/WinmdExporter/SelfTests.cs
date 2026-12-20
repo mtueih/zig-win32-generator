@@ -25,6 +25,8 @@ internal static class SelfTests
         {
             RunSyntheticTests(root);
             RunFailureTests(root);
+            RunManifestPathTests(root);
+            RunIdentityMatcherTests();
             RunRealManifestTest(root);
             Console.Out.WriteLine($"self-test: {_checks} checks passed");
             return 0;
@@ -409,6 +411,127 @@ internal static class SelfTests
         Eq(2, code, "unknown argument exit code");
     }
 
+    private static void RunManifestPathTests(string root)
+    {
+        string fixtures = Path.Combine(root, "fixtures");
+        string outDir = Path.Combine(root, "path-failures");
+
+        // A relative path that escapes the manifest directory via ".." is rejected.
+        string escape = Path.Combine(root, "escape.json");
+        File.WriteAllText(escape, """{"assemblies":[{"path":"../Test.Alpha.winmd","size":1,"sha256":"0000000000000000000000000000000000000000000000000000000000000000"}]}""");
+        (int code, string err) = RunCli("--manifest", escape, "--out", outDir);
+        Eq(1, code, "escaping path exit code");
+        Check(err.Contains("must not escape the manifest directory") && err.Contains("Test.Alpha.winmd"), "escaping path error names the offending path: " + err);
+        Check(!File.Exists(Path.Combine(outDir, "manifest.json")), "escaping path removes manifest.json");
+
+        // A reserved DOS device name (bare and with an extension) is rejected.
+        foreach (var (label, path, expected) in new[]
+        {
+            ("reserved device CON", "CON.winmd", "CON"),
+            ("reserved device NUL with extension", "NUL.txt.winmd", "NUL"),
+            ("reserved device COM1", "COM1.winmd", "COM1"),
+        })
+        {
+            string bad = Path.Combine(fixtures, label.Replace(' ', '-') + ".json");
+            File.WriteAllText(bad, JsonSerializer.Serialize(new Dictionary<string, object>
+            {
+                ["assemblies"] = new[] { new Dictionary<string, object> { ["path"] = path, ["size"] = 1, ["sha256"] = new string('0', 64) } },
+            }));
+            (code, err) = RunCli("--manifest", bad, "--out", outDir);
+            Eq(1, code, $"{label} exit code");
+            Check(err.Contains(expected) && err.Contains("reserved DOS device name"), $"{label} error: {err}");
+        }
+
+        // Windows path hazards: UNC/extended prefix, drive/ADS colon, trailing dot and space.
+        foreach (var (label, path) in new[]
+        {
+            ("UNC path", @"\\server\share\Test.Alpha.winmd"),
+            ("extended-length path", @"\\?\C:\Test.Alpha.winmd"),
+            ("drive colon", @"C:\Test.Alpha.winmd"),
+            ("ADS colon", "Test.Alpha.winmd:hidden"),
+            ("trailing dot segment", "dir./Test.Alpha.winmd"),
+            ("trailing space segment", "dir /Test.Alpha.winmd"),
+        })
+        {
+            string bad = Path.Combine(fixtures, "hazard-" + Math.Abs(label.GetHashCode()).ToString("x8") + ".json");
+            File.WriteAllText(bad, JsonSerializer.Serialize(new Dictionary<string, object>
+            {
+                ["assemblies"] = new[] { new Dictionary<string, object> { ["path"] = path, ["size"] = 1, ["sha256"] = new string('0', 64) } },
+            }));
+            (code, err) = RunCli("--manifest", bad, "--out", outDir);
+            Eq(1, code, $"{label} exit code");
+            Check(err.Contains(path.Replace('\\', '/')) || err.Contains(path.Replace('/', '\\')), $"{label} error names the offending path: {err}");
+        }
+
+        // A legitimate relative path (and a nested one) still loads. Alpha carries a cross-assembly
+        // custom attribute, so its whole fixture set must be present in the manifest.
+        string good = TestFixtures.WriteManifest(fixtures, "path-ok.json",
+            TestFixtures.AlphaFile, TestFixtures.BetaFile, TestFixtures.ModuleOnlyFile, TestFixtures.WinRtFile);
+        (code, err) = RunCli("--manifest", good, "--out", Path.Combine(root, "path-ok-ir"));
+        Eq(0, code, "legitimate relative path loads: " + err);
+        Check(File.Exists(Path.Combine(root, "path-ok-ir", "manifest.json")), "legitimate relative path produced manifest.json");
+
+        // A nested relative path (subdirectory under the manifest directory) also loads.
+        string nestedDir = Path.Combine(root, "nested");
+        Directory.CreateDirectory(nestedDir);
+        foreach (string file in new[] { TestFixtures.AlphaFile, TestFixtures.BetaFile })
+        {
+            File.Copy(Path.Combine(fixtures, file), Path.Combine(nestedDir, file));
+        }
+        string nestedManifest = TestFixtures.WriteManifest(root, "nested.json",
+            Path.Combine("nested", TestFixtures.AlphaFile), Path.Combine("nested", TestFixtures.BetaFile));
+        (code, err) = RunCli("--manifest", nestedManifest, "--out", Path.Combine(root, "nested-ir"));
+        Eq(0, code, "nested relative path loads: " + err);
+    }
+
+    private static void RunIdentityMatcherTests()
+    {
+        // Version normalization: absent == 0.0.0.0, partial text expands, garbage yields null.
+        Eq("0.0.0.0", AssemblyIdentityMatcher.NormalizeVersion(null!), "null version normalizes to 0.0.0.0");
+        Eq("1.2.3.4", AssemblyIdentityMatcher.NormalizeVersion(new Version(1, 2, 3, 4)), "Version normalizes to 4-part form");
+        Eq("0.0.0.0", AssemblyIdentityMatcher.NormalizeVersionText(null), "null version text normalizes to 0.0.0.0");
+        Eq("0.0.0.0", AssemblyIdentityMatcher.NormalizeVersionText(""), "empty version text normalizes to 0.0.0.0");
+        Eq("1.2.0.0", AssemblyIdentityMatcher.NormalizeVersionText("1.2"), "\"1.2\" expands to 1.2.0.0");
+        Eq("1.2.3.0", AssemblyIdentityMatcher.NormalizeVersionText("1.2.3"), "\"1.2.3\" expands to 1.2.3.0");
+        Eq("1.2.3.4", AssemblyIdentityMatcher.NormalizeVersionText("1.2.3.4"), "\"1.2.3.4\" stays 1.2.3.4");
+        Check(AssemblyIdentityMatcher.NormalizeVersionText("garbage") is null, "garbage version text normalizes to null");
+        Check(AssemblyIdentityMatcher.NormalizeVersionText("1.2.3.4.5") is null, "five-part version text normalizes to null");
+        Check(!AssemblyIdentityMatcher.VersionMatchesText("garbage", null), "garbage version text never matches an unspecified version");
+        Check(AssemblyIdentityMatcher.VersionMatches(null!, new Version(0, 0, 0, 0)), "null version matches explicit 0.0.0.0");
+        Check(AssemblyIdentityMatcher.VersionMatchesText("1.2", "1.2.0.0"), "\"1.2\" matches \"1.2.0.0\"");
+
+        // Simple name is case-sensitive; culture and token are case-insensitive; null == "".
+        Check(AssemblyIdentityMatcher.NameMatches("Test.Alpha", "Test.Alpha"), "identical names match");
+        Check(!AssemblyIdentityMatcher.NameMatches("Test.Alpha", "test.alpha"), "name comparison is case-sensitive");
+        Check(!AssemblyIdentityMatcher.NameMatches("Test.Alpha", "Test.Beta"), "different names do not match");
+        Check(AssemblyIdentityMatcher.CultureMatches("en-US", "en-us"), "culture comparison is case-insensitive");
+        Check(AssemblyIdentityMatcher.CultureMatches(null, ""), "null and empty culture match");
+        Check(AssemblyIdentityMatcher.CultureMatches("", null), "empty and null culture match");
+        Check(!AssemblyIdentityMatcher.CultureMatches("en-US", "fr-FR"), "different cultures do not match");
+        Check(AssemblyIdentityMatcher.PublicKeyTokenMatches("CC7B13FFCD2DDD51", "cc7b13ffcd2ddd51"), "token comparison is case-insensitive");
+        Check(AssemblyIdentityMatcher.PublicKeyTokenMatches(null, ""), "null and empty token match");
+
+        // The single entry point: a null requested component means "any", an empty one is concrete.
+        // Signed identity: neutral culture, non-empty token (the real Beta shape).
+        AssemblyIdentity signed = new(true, "Test.Beta", "2.0.0.0", "", "d54abb4e6eed953a", "", 1, 0, "m", 0, "", "", "");
+        Check(AssemblyIdentityMatcher.Matches(signed, "Test.Beta", null, null, null), "null components mean any version/culture/token");
+        Check(AssemblyIdentityMatcher.Matches(signed, "Test.Beta", "2.0.0.0", "", null), "exact version, neutral culture, any token match");
+        Check(AssemblyIdentityMatcher.Matches(signed, "Test.Beta", null, "", "D54ABB4E6EED953A"), "any version, empty culture, case-insensitive token match");
+        Check(!AssemblyIdentityMatcher.Matches(signed, "test.beta", null, null, null), "entry point name match is case-sensitive");
+        Check(!AssemblyIdentityMatcher.Matches(signed, "Test.Beta", "9.9.9.9", null, null), "entry point version mismatch fails");
+        Check(!AssemblyIdentityMatcher.Matches(signed, "Test.Beta", null, "fr-FR", null), "entry point culture mismatch fails");
+        Check(!AssemblyIdentityMatcher.Matches(signed, "Test.Beta", null, null, "cc7b13ffcd2ddd51"), "entry point token mismatch fails");
+
+        // Unsigned identity: empty token matches an empty request but not a non-empty one.
+        AssemblyIdentity unsigned = new(true, "Test.WinRt", "2.1.0.0", "", "", "", 0x2000, 0, "m", 0, "", "", "");
+        Check(AssemblyIdentityMatcher.Matches(unsigned, "Test.WinRt", null, null, ""), "empty token request matches an unsigned identity");
+        Check(!AssemblyIdentityMatcher.Matches(unsigned, "Test.WinRt", null, null, "cc7b13ffcd2ddd51"), "non-empty token request fails an unsigned identity");
+
+        // AssemblyLoader.FormatVersion goes through the shared rule.
+        Eq("0.0.0.0", AssemblyLoader.FormatVersion(null), "FormatVersion(null) is 0.0.0.0");
+        Eq("0.0.0.0", AssemblyLoader.FormatVersion(new Version(0, 0, 0, 0)), "FormatVersion(0.0.0.0) is 0.0.0.0");
+    }
+
     private static void RunRealManifestTest(string root)
     {
         string? manifest = FindRealManifest();
@@ -424,6 +547,33 @@ internal static class SelfTests
         Ir ir = LoadIr(outDir);
         Eq(ir.Manifest.GetProperty("totals").GetProperty("records").GetInt64(), ir.Records.Count, "real export record count matches JSONL");
         Eq("Module", ir.Records[0].GetProperty("kind").GetString(), "real export first record");
+
+        // Byte-level determinism on the real input.
+        //
+        // The synthetic fixtures prove the exporter is deterministic in
+        // principle; only a second export of the real 940,908-record input
+        // proves it in practice. A hash baseline is what a CI job can compare
+        // against, so the two hashes are reported and compared here.
+        string secondDir = Path.Combine(root, "real-ir-2");
+        Exporter.Export(manifest, secondDir);
+
+        string firstManifestHash = Sha256(Path.Combine(outDir, "manifest.json"));
+        string secondManifestHash = Sha256(Path.Combine(secondDir, "manifest.json"));
+        string firstRecordsHash = Sha256(Path.Combine(outDir, "records.jsonl"));
+        string secondRecordsHash = Sha256(Path.Combine(secondDir, "records.jsonl"));
+
+        Check(firstManifestHash == secondManifestHash, "repeated real export produced a different manifest.json");
+        Check(firstRecordsHash == secondRecordsHash, "repeated real export produced a different records.jsonl");
+
+        Console.Out.WriteLine($"self-test: real export is byte-deterministic; manifest.json sha256={firstManifestHash}");
+        Console.Out.WriteLine($"self-test: real export is byte-deterministic; records.jsonl sha256={firstRecordsHash}");
+    }
+
+    private static string Sha256(string path)
+    {
+        using var stream = File.OpenRead(path);
+        using var sha = System.Security.Cryptography.SHA256.Create();
+        return Convert.ToHexString(sha.ComputeHash(stream)).ToLowerInvariant();
     }
 
     private static (int, string) RunCli(params string[] args)
@@ -575,3 +725,5 @@ internal static class SelfTests
         return Directory.GetCurrentDirectory();
     }
 }
+
+

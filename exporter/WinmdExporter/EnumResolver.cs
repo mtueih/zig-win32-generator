@@ -209,24 +209,13 @@ internal sealed class EnumUnderlyingResolver
 
     private static bool InputMatchesIdentity(OpenedAssembly asm, SerializedIdentity id)
     {
-        if (!asm.Identity.IsAssembly || !string.Equals(asm.Identity.Name, id.AssemblyName, StringComparison.OrdinalIgnoreCase)) return false;
-        if (id.Version is not null && !string.Equals(asm.Identity.Version, NormalizeVersion(id.Version), StringComparison.Ordinal)) return false;
-        if (id.Culture is not null && !string.Equals(asm.Identity.Culture, id.Culture, StringComparison.OrdinalIgnoreCase)) return false;
-        if (id.PublicKeyToken is not null && !string.Equals(asm.Identity.PublicKeyToken, id.PublicKeyToken, StringComparison.OrdinalIgnoreCase)) return false;
-        return true;
-    }
-
-    private static string NormalizeVersion(string value)
-    {
-        string[] parts = value.Split('.');
-        if (parts.Length is < 1 or > 4) throw new ExporterException($"malformed assembly version \"{value}\"");
-        var numbers = new int[4];
-        for (int i = 0; i < parts.Length; i++)
+        // Every component of a serialized identity goes through the single documented rule set.
+        if (!asm.Identity.IsAssembly || id.AssemblyName is null ||
+            !AssemblyIdentityMatcher.NameMatches(asm.Identity.Name, id.AssemblyName))
         {
-            if (!ushort.TryParse(parts[i], out ushort n)) throw new ExporterException($"malformed assembly version \"{value}\"");
-            numbers[i] = n;
+            return false;
         }
-        return $"{numbers[0]}.{numbers[1]}.{numbers[2]}.{numbers[3]}";
+        return AssemblyIdentityMatcher.Matches(asm.Identity, id.AssemblyName, id.Version, id.Culture, id.PublicKeyToken);
     }
 
     private bool TryFindTypeDefByName(OpenedAssembly asm, string fullName, out TypeDefinitionHandle handle)
@@ -340,8 +329,7 @@ internal sealed class EnumUnderlyingResolver
             ? AssemblyLoader.ComputePublicKeyToken(identityRaw) : AssemblyLoader.Hex(identityRaw);
         foreach (ExternalEnum entry in ExternalEnums)
         {
-            if (entry.TypeName == fullName && entry.AssemblyName == identityName && entry.Version == identityVersion &&
-                entry.Culture == identityCulture && entry.Token == identityToken)
+            if (entry.TypeName == fullName && entry.MatchesIdentity(identityName, identityVersion, identityCulture, identityToken))
             {
                 underlying = entry.Underlying;
                 return true;
@@ -350,7 +338,15 @@ internal sealed class EnumUnderlyingResolver
         throw new ExporterException($"external enum {fullName} from {identityName}|{identityVersion}|{identityCulture}|{identityToken} is not in the audited BCL enum whitelist");
     }
 
-    private sealed record ExternalEnum(string TypeName, string AssemblyName, string Version, string Culture, string Token, PrimitiveTypeCode Underlying);
+    private sealed record ExternalEnum(string TypeName, string AssemblyName, string Version, string Culture, string Token, PrimitiveTypeCode Underlying)
+    {
+        /// <summary>The whitelist entries are compared through the same rule set as every other identity.</summary>
+        public bool MatchesIdentity(string name, string version, string culture, string token) =>
+            AssemblyIdentityMatcher.NameMatches(AssemblyName, name) &&
+            AssemblyIdentityMatcher.VersionMatchesText(version, Version) &&
+            AssemblyIdentityMatcher.CultureMatches(culture, Culture) &&
+            AssemblyIdentityMatcher.PublicKeyTokenMatches(token, Token);
+    }
     private static readonly ExternalEnum[] ExternalEnums =
     {
         new("System.Runtime.InteropServices.CallingConvention", "netstandard", "2.1.0.0", "", "cc7b13ffcd2ddd51", PrimitiveTypeCode.Int32),
@@ -462,14 +458,8 @@ internal sealed class EnumUnderlyingResolver
     {
         foreach (OpenedAssembly asm in _assemblies)
         {
-            if (!asm.Identity.IsAssembly)
-            {
-                continue;
-            }
-            if (asm.Identity.Name == name &&
-                asm.Identity.Version == version &&
-                asm.Identity.Culture == culture &&
-                asm.Identity.PublicKeyToken == token)
+            if (asm.Identity.IsAssembly &&
+                AssemblyIdentityMatcher.Matches(asm.Identity, name, version, culture, token))
             {
                 return asm;
             }
