@@ -61,17 +61,18 @@ pub const E_NOINTERFACE: HRESULT = @bitCast(@as(u32, 0x80004002));
 /// Convert a Win32 error code into the `HRESULT` that a COM API returns for it.
 ///
 /// The SDK's `HRESULT_FROM_WIN32` is
-/// `x <= 0 ? (HRESULT)x : (HRESULT)((x & 0x0000FFFF) | (FACILITY_WIN32 << 16) | 0x80000000)`.
-/// A code that is not positive is already an `HRESULT` and is returned
-/// unchanged, so `HRESULT_FROM_WIN32(0)` is `S_OK` rather than a failure.
+/// `((HRESULT)(x) <= 0 ? (HRESULT)(x) : (HRESULT)((x & 0x0000FFFF) | (FACILITY_WIN32 << 16) | 0x80000000))`.
+///
+/// The comparison is made *after* the cast to `HRESULT`, so a code whose high
+/// bit is set is already an `HRESULT` and is returned unchanged.
+/// `HRESULT_FROM_WIN32(0)` is therefore `S_OK`, and
+/// `HRESULT_FROM_WIN32(0x80000005)` is the failure code it already is.
 pub inline fn HRESULT_FROM_WIN32(err: u32) HRESULT {
-    if (err == 0) return S_OK;
-    if (err > 0xffff) {
-        // The SDK masks the code down to 16 bits, so a larger value wraps into
-        // the low bits rather than being rejected.
-        return @bitCast(@as(u32, 0x80070000) | (err & 0xffff));
-    }
-    return @bitCast(@as(u32, 0x80070000) | err);
+    const as_hresult: i32 = @bitCast(err);
+    if (as_hresult <= 0) return as_hresult;
+    // The SDK masks the code down to 16 bits, so a larger value wraps into the
+    // low bits rather than being rejected.
+    return @bitCast(@as(u32, 0x80070000) | (err & 0xffff));
 }
 
 /// The `HRESULT` that corresponds to a Win32 error code.
@@ -158,6 +159,10 @@ test "HRESULT_FROM_WIN32 matches the SDK mapping" {
     try std.testing.expectEqual(@as(i32, @bitCast(@as(u32, 0x80070000))), HRESULT_FROM_WIN32(0x10000));
     // The SDK masks the code to 16 bits, so 0x8000 keeps its low bits.
     try std.testing.expectEqual(@as(i32, @bitCast(@as(u32, 0x80078000))), HRESULT_FROM_WIN32(0x8000));
+    // The comparison happens after the cast to HRESULT, so a code whose high
+    // bit is set is already an HRESULT and is returned unchanged.
+    try std.testing.expectEqual(@as(i32, @bitCast(@as(u32, 0x80000005))), HRESULT_FROM_WIN32(0x80000005));
+    try std.testing.expectEqual(@as(i32, @bitCast(@as(u32, 0xFFFFFFFF))), HRESULT_FROM_WIN32(0xFFFFFFFF));
     // The mapped code must be a failure code that carries the Win32 error.
     try std.testing.expect(FAILED(HRESULT_FROM_WIN32(5)));
     try std.testing.expectEqual(@as(u32, 5), WIN32_FROM_HRESULT(HRESULT_FROM_WIN32(5)));
