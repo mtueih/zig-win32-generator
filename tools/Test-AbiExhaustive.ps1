@@ -123,7 +123,51 @@ $defaultHeaders = @(
     # records that only the Direct3D12 headers declare are invisible to the
     # check: the measured coverage is 16% of the architecture-level facts
     # without it and 100% with it, with no mismatch either way.
-    'd3d12.h'
+    'd3d12.h',
+    # The headers that carry the records `windows.h` does not pull in. Each
+    # one adds records the check could not see before, and the coverage is
+    # measured rather than assumed.
+    'minwinbase.h',
+    'LMaccess.h',
+    'processthreadsapi.h',
+    'winbase.h',
+    'winnt.h',
+    'wincrypt.h',
+    'winnetwk.h',
+    'ws2ipdef.h',
+    'winuser.h',
+    'wingdi.h',
+    'winsvc.h',
+    'mswsock.h',
+    'netioapi.h',
+    'ntdef.h',
+    'evntrace.h',
+    'dbghelp.h',
+    'wintrust.h',
+    'prsht.h',
+    'shobjidl.h',
+    'shtypes.h',
+    'propsys.h',
+    'sspi.h',
+    'wtypesbase.h',
+    'setupapi.h',
+    'devpkey.h',
+    'userenv.h',
+    'winnls.h',
+    'ole2.h',
+    'objidl.h',
+    'rpc.h',
+    'tlhelp32.h',
+    'memoryapi.h',
+    'fileapi.h',
+    'handleapi.h',
+    'synchapi.h',
+    'jobapi.h',
+    'sysinfoapi.h',
+    'timezoneapi.h',
+    'profileapi.h',
+    'namedpipeapi.h',
+    'ioapiset.h'
 )
 # PowerShell passes `-Header a.h,b.h` as one string when a script is run with
 # `-File`, so the value is split on commas here. Without this, a caller that

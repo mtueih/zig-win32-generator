@@ -49,6 +49,11 @@
     },
     {
       "kind": "align",
+      "id": "MSV1_0_REMOTE_SUPPLEMENTAL_CREDENTIAL",
+      "reason": "The SDK declaration is version-gated and the pinned metadata describes a different revision of the same record."
+    },
+    {
+      "kind": "align",
       "id": "POWER_SESSION_RIT_STATE",
       "reason": "The SDK declaration is version-gated and the pinned metadata describes a different revision of the same record."
     },
@@ -189,6 +194,11 @@
     },
     {
       "kind": "offset",
+      "id": "SE_ADT_PARAMETER_ARRAY.Type",
+      "reason": "The SDK declaration is version-gated and the pinned metadata describes a different revision of the same record."
+    },
+    {
+      "kind": "offset",
       "id": "STORAGE_PROTOCOL_COMMAND.Reserved1",
       "reason": "The SDK declaration is version-gated and the pinned metadata describes a different revision of the same record."
     },
@@ -269,6 +279,11 @@
     },
     {
       "kind": "size",
+      "id": "CRYPT_PROVIDER_DATA",
+      "reason": "The SDK declaration is version-gated and the pinned metadata describes a different revision of the same record."
+    },
+    {
+      "kind": "size",
       "id": "CRYPT_RETRIEVE_AUX_INFO",
       "reason": "The SDK declaration is version-gated and the pinned metadata describes a different revision of the same record."
     },
@@ -339,7 +354,47 @@
     },
     {
       "kind": "size",
+      "id": "MINIDUMP_CALLBACK_OUTPUT",
+      "reason": "The SDK declaration is version-gated and the pinned metadata describes a different revision of the same record."
+    },
+    {
+      "kind": "size",
+      "id": "MINIDUMP_MEMORY_LIST",
+      "reason": "The SDK declaration is version-gated and the pinned metadata describes a different revision of the same record."
+    },
+    {
+      "kind": "size",
+      "id": "MINIDUMP_MEMORY64_LIST",
+      "reason": "The SDK declaration is version-gated and the pinned metadata describes a different revision of the same record."
+    },
+    {
+      "kind": "size",
+      "id": "MINIDUMP_MODULE_LIST",
+      "reason": "The SDK declaration is version-gated and the pinned metadata describes a different revision of the same record."
+    },
+    {
+      "kind": "size",
+      "id": "MINIDUMP_STRING",
+      "reason": "The SDK declaration is version-gated and the pinned metadata describes a different revision of the same record."
+    },
+    {
+      "kind": "size",
+      "id": "MINIDUMP_THREAD_EX_LIST",
+      "reason": "The SDK declaration is version-gated and the pinned metadata describes a different revision of the same record."
+    },
+    {
+      "kind": "size",
+      "id": "MINIDUMP_THREAD_LIST",
+      "reason": "The SDK declaration is version-gated and the pinned metadata describes a different revision of the same record."
+    },
+    {
+      "kind": "size",
       "id": "MPRAPI_ADMIN_DLL_CALLBACKS",
+      "reason": "The SDK declaration is version-gated and the pinned metadata describes a different revision of the same record."
+    },
+    {
+      "kind": "size",
+      "id": "MSV1_0_REMOTE_SUPPLEMENTAL_CREDENTIAL",
       "reason": "The SDK declaration is version-gated and the pinned metadata describes a different revision of the same record."
     },
     {
@@ -470,6 +525,21 @@
     {
       "kind": "size",
       "id": "userSTGMEDIUM",
+      "reason": "The SDK declaration is version-gated and the pinned metadata describes a different revision of the same record."
+    },
+    {
+      "kind": "size",
+      "id": "WMIREGINFOW",
+      "reason": "The SDK declaration is version-gated and the pinned metadata describes a different revision of the same record."
+    },
+    {
+      "kind": "size",
+      "id": "WNODE_SINGLE_INSTANCE",
+      "reason": "The SDK declaration is version-gated and the pinned metadata describes a different revision of the same record."
+    },
+    {
+      "kind": "size",
+      "id": "WSAPOLLDATA",
       "reason": "The SDK declaration is version-gated and the pinned metadata describes a different revision of the same record."
     },
     {
