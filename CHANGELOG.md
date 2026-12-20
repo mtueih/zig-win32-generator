@@ -71,6 +71,17 @@ version yet.
   `E_FAIL` family, and `INVALID_HANDLE_VALUE`. The spellings and semantics
   follow the SDK headers exactly, and the module is reachable from the
   package root as `win32.macros`.
+- An exhaustive ABI oracle. The generator writes an ABI manifest that states
+  the predicted size, alignment and field offset of every record on every
+  architecture, and `tools/Test-AbiExhaustive.ps1` compiles each fact as a C
+  `_Static_assert` against the SDK headers. A failed static assertion is an
+  ABI defect; a type the headers do not declare is a coverage gap, and the
+  report states the two counts separately, so a check that proves nothing
+  cannot look like a check that passes.
+- `test/abi-known-divergences.json`, the record of the differences the
+  generator cannot fix, each with its reason, and
+  `tools/Update-AbiDivergences.cjs`, which regenerates it from the report
+  without inventing a reason for a fact it cannot classify.
 
 ### Fixed
 
@@ -82,15 +93,44 @@ version yet.
   `SINGLE_LIST_ENTRY`. The audited alignment list now covers every record the
   SDK declares with an explicit alignment.
 
-- The ABI oracle compared about 140 hand-picked facts with the SDK headers. A
-  curated sample cannot say anything about the other 18,000 records, and it
-  missed the alignment defects above. The generator now writes an ABI manifest
-  that states the predicted size, alignment and field offset of every record
-  on every architecture, and `tools/Test-AbiExhaustive.ps1` compiles each fact
-  as a C `_Static_assert` against the SDK headers. A failed static assertion is
-  an ABI defect; a type the headers do not declare is a coverage gap, and the
-  report states the two counts separately so a check that proves nothing
-  cannot look like a check that passes.
+- **The layout walk guessed past its depth limit.** The comment above the
+  limit promised that the caller records a failure, and nothing did: the walk
+  returned the pointer size, and the guess was then written into the generated
+  tree as a comptime assertion, which only proves that the generator agrees
+  with itself. The limit is not theoretical — the deepest record in the pinned
+  metadata nests 36 levels against a limit of 40. The walk now records a
+  failure, so generation fails rather than emitting a plausible-looking
+  declaration.
+
+- **Identifiers and field names were not escaped.** A quoted identifier is a
+  string literal, and a field name in an `@offsetOf` assertion is a string
+  literal too. The metadata loader does not restrict identifier bytes, so a
+  name containing a quote or a backslash produced a generated file that does
+  not compile. Both are now escaped the way a string literal is.
+
+- **Constant name collisions dropped declarations.** A constant whose name was
+  already taken was counted and skipped, which silently removed it from the
+  binding, and the collision was never explained. The constant is now
+  renamed, the rename is reported, and the constant stays reachable.
+
+- **The exporter's `System.Type` identity was too loose.** A `TypeRef` named
+  `System.Type` was treated as the real `System.Type` when its namespace and
+  name matched and its scope was an assembly reference, so any assembly could
+  declare a type with that name and have it projected as `System.Type`. The
+  scope now has to resolve to an audited core-library identity, compared with
+  the shared identity matcher rather than a second set of rules.
+
+- **The exporter's preflight traversals lost their error context.** The
+  traversals that walk a row's child ranges ran outside the per-record error
+  wrapper, so a raw metadata exception was reported as "internal error"
+  without the table and RID the other failures carry. They now go through the
+  same row wrapper, and an allocation failure is never swallowed.
+
+- **The exporter's self-test reported "skipped" and passed anyway.** The
+  byte-level determinism check over the full export needs the real manifest,
+  and without it the job went green without ever having exercised the real
+  input. The self-test now takes the manifest path explicitly, says whether it
+  ran, and fails when the named manifest does not exist.
 
 ### Changed
 
@@ -99,6 +139,19 @@ version yet.
   every diagnostic is known. A failed or interrupted run leaves the previous output
   exactly as it was, instead of a tree that mixes the old generation with a partial
   new one.
+- The IR loader reports an allocation failure as `error.OutOfMemory` instead of
+  `error.InvalidIr`. A caller that saw "invalid IR" could not tell a corrupt
+  input file from a machine that ran out of memory, and the two need different
+  responses.
+- The dependency-update workflows install the .NET SDK version from
+  `lock.json` instead of a floating `10.0.x`, so a candidate metadata upgrade
+  is verified against the compiler the project claims to pin.
+- The artifact uploads keep the 80 MB API inventory for fourteen days instead
+  of for the repository default.
+- The security policy no longer suggests opening an issue "visible only to
+  maintainers" as a fallback, because no repository setting provides that.
+- Both READMEs state that this is a community project with no relationship to
+  Microsoft, so the package name cannot be read as an official one.
 - **The IR loader no longer keeps process-wide state.** The loaded bundle, the
   allocator and the validation arena used to live in module-level variables, which
   made the loader single-shot and made a second load reinterpret the first bundle's
