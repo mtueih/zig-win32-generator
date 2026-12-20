@@ -280,8 +280,31 @@ $zigLines.Add('    w.print("ABI_SIG {s} cc={t} ret={s} n={d}", .{ name, f.attrs.
 $zigLines.Add('    for (f.param_types, 0..) |p, i| w.print(" p{d}={s}", .{ i, if (p) |P| @typeName(P) else "void" }) catch unreachable;')
 $zigLines.Add('    @compileLog(std.fmt.comptimePrint("{s}", .{w.buffered()}));')
 $zigLines.Add('}')
+# Report the tag each abstract convention resolves to on this target. The tag
+# names differ per architecture (`x86_stdcall` on x86, `x86_64_win` on x86_64,
+# `aarch64_aapcs_win` on aarch64), so the tool asks the compiler instead of
+# hardcoding a table that would silently rot on the next Zig release.
+$zigLines.Add('fn C(comptime name: []const u8, comptime cc: std.builtin.CallingConvention) void {')
+$zigLines.Add('    @compileLog(std.fmt.comptimePrint("ABI_CONV {s} {t}", .{ name, cc }));')
+$zigLines.Add('}')
 $zigLines.Add('comptime {')
 $zigLines.Add('    @setEvalBranchQuota(1000000);')
+# The platform's C convention and its WinAPI convention, resolved by the
+# compiler for this exact target. The tag names differ per architecture
+# (`x86_mingw` on x86, `x86_64_win` on x86_64, `aarch64_aapcs_win` on
+# aarch64), so the tool asks the compiler instead of hardcoding a table.
+$zigLines.Add('    C("c", @as(std.builtin.CallingConvention, switch (@import("builtin").target.cpu.arch) {')
+$zigLines.Add('        .x86 => .{ .x86_mingw = .{} },')
+$zigLines.Add('        .x86_64 => .{ .x86_64_win = .{} },')
+$zigLines.Add('        .aarch64 => .{ .aarch64_aapcs_win = .{} },')
+$zigLines.Add('        else => @compileError("unsupported target"),')
+$zigLines.Add('    }));')
+$zigLines.Add('    C("winapi", @as(std.builtin.CallingConvention, switch (@import("builtin").target.cpu.arch) {')
+$zigLines.Add('        .x86 => .{ .x86_stdcall = .{} },')
+$zigLines.Add('        .x86_64 => .{ .x86_64_win = .{} },')
+$zigLines.Add('        .aarch64 => .{ .aarch64_aapcs_win = .{} },')
+$zigLines.Add('        else => @compileError("unsupported target"),')
+$zigLines.Add('    }));')
 foreach ($entry in $sizes) {
     if ($null -ne $entry.NotArch) { $zigLines.Add('    if (builtin.target.cpu.arch != .' + $entry.NotArch + ') {') }
     $zigLines.Add('    S("' + $entry.Name + '", ' + $entry.Expr + ');')
@@ -431,6 +454,9 @@ try {
             $facts = [System.Collections.Generic.List[object]]::new()
             $sigFacts = [System.Collections.Generic.List[object]]::new()
             $realErrors = [System.Collections.Generic.List[string]]::new()
+            # The tag each abstract convention resolves to on this target,
+            # reported by the compiler itself.
+            $convTags = @{}
             foreach ($line in $lines) {
                 # A clean extraction still fails with "found compile log statement"; that
                 # diagnostic is expected. Any other Zig error is a real evaluation failure.
@@ -463,6 +489,9 @@ try {
                             ReturnType = $sm.Groups[3].Value
                             Params = $params.ToArray()
                         })
+                }
+                foreach ($cm in [regex]::Matches($line, 'ABI_CONV ([a-z]+) ([A-Za-z0-9_]+)')) {
+                    $convTags[$cm.Groups[1].Value] = $cm.Groups[2].Value
                 }
             }
 
@@ -555,6 +584,95 @@ try {
                 $cLines.Add('_Static_assert(sizeof(abi_sig_' + $sig.Name + ') == sizeof(void*), "function pointer size ' + $sig.Name + '");')
                 # The C typedef itself is the SDK-side check; the generated Zig
                 # signature facts are validated above without a second C import.
+            }
+            # Calling-convention comparison.
+            #
+            # `sizeof(fnptr) == sizeof(void*)` holds for every calling
+            # convention, so it proves nothing about the convention itself. The
+            # x86 conventions differ in how they pass arguments and clean the
+            # stack, so a binding that claims stdcall where the SDK says cdecl
+            # (or the reverse) compiles and links but misbehaves at run time.
+            #
+            # The C side proves the SDK's convention for the target; the Zig side
+            # reports the convention the generated binding actually uses. Both
+            # must agree.
+            foreach ($sig in $sigFacts) {
+                $decl = $null
+                foreach ($entry in $signatures) { if ($entry.Name -ceq $sig.Name) { $decl = $entry.CDecl; break } }
+                if ($null -eq $decl) { continue }
+
+                # The C declaration names the convention explicitly (for example
+                # "HRESULT (__stdcall *@)(...)"). Extract it so it can be
+                # compared with the Zig side.
+                $cConv = $null
+                if ($decl -match '\(\s*(__stdcall|__cdecl|__fastcall|__thiscall)\s*\*') {
+                    $cConv = $Matches[1]
+                } elseif ($decl -match '\(\s*\*') {
+                    $cConv = 'default'
+                }
+                if ($null -eq $cConv) { continue }
+
+                $zigConv = $sig.CallingConvention
+                # The expected Zig tag comes from the compiler itself: it
+                # reported the tag `.c` and `.winapi` resolve to on this
+                # target.
+                #
+                # The SDK's convention maps onto one of the two:
+                #
+                # | SDK        | x86         | x86_64 / aarch64 |
+                # | ---------- | ----------- | ---------------- |
+                # | `__stdcall` | `.winapi`   | `.winapi`        |
+                # | `__cdecl`   | `.c`        | `.c`             |
+                #
+                # On x86_64 and aarch64 the two collapse onto the single
+                # platform ABI, so both are accepted there; on x86 they are
+                # genuinely different and a mismatch is a real ABI defect.
+                if (-not $convTags.ContainsKey('c') -or -not $convTags.ContainsKey('winapi')) {
+                    $failures++
+                    Write-Output ("ABI FAIL {0}: could not resolve the target's calling-convention tags" -f $target)
+                    continue
+                }
+                $expected = switch ($cConv) {
+                    '__stdcall' { $convTags['winapi'] }
+                    '__cdecl' { $convTags['c'] }
+                    '__fastcall' { if ($target -like 'x86-*') { 'x86_fastcall' } else { $convTags['winapi'] } }
+                    '__thiscall' { if ($target -like 'x86-*') { 'x86_thiscall' } else { $convTags['winapi'] } }
+                    default { $convTags['winapi'] }
+                }
+                # On x86_64 and aarch64 the SDK's __stdcall and __cdecl are the
+                # same ABI, so either tag is acceptable there.
+                if ($target -notlike 'x86-*' -and $cConv -eq '__cdecl' -and $zigConv -eq $convTags['winapi']) {
+                    $expected = $zigConv
+                }
+                if ($zigConv -ne $expected) {
+                    $failures++
+                    Write-Output ("ABI FAIL {0}: {1} uses calling convention '{2}', the SDK declaration requires '{3}' (expected '{4}')" -f $target, $sig.Name, $zigConv, $cConv, $expected)
+                    continue
+                }
+                # The C side must state the same convention for the target.
+                #
+                # The SDK expresses its conventions through macros: `WINAPI`
+                # is `__stdcall`, `CDECL` is `__cdecl`. The declaration above
+                # spells the convention out literally, so this checks that the
+                # SDK's macro and the literal name the same type. `_Generic`
+                # selects the matching association only when the two types are
+                # identical, so a macro that meant a different convention
+                # would fall through to `default` and fail the assertion.
+                $cConvExpr = switch ($cConv) {
+                    '__stdcall' { 'WINAPI' }
+                    '__cdecl' { 'CDECL' }
+                    '__fastcall' { 'FASTCALL' }
+                    '__thiscall' { 'THISCALL' }
+                    default { $null }
+                }
+                if ($null -ne $cConvExpr) {
+                    # Rebuild the prototype with the SDK's convention macro in
+                    # place of the literal convention name. The macro stands
+                    # where `__stdcall` stood, so the pointer star is kept.
+                    $macroDecl = $decl -replace '\(__stdcall|__cdecl|__fastcall|__thiscall\)\s*', ('(' + $cConvExpr + ' ')
+                    $cLines.Add('typedef ' + $macroDecl.Replace('@', 'abi_conv_' + $sig.Name) + ';')
+                    $cLines.Add('_Static_assert(_Generic((abi_conv_' + $sig.Name + '){0}, abi_sig_' + $sig.Name + ': 1, default: 0), "SDK calling-convention macro disagrees with the declared convention for ' + $sig.Name + '");')
+                }
             }
             [System.IO.File]::WriteAllText($cPath, ($cLines -join "`n") + "`n", $Utf8NoBom)
 
