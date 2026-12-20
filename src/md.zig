@@ -2,6 +2,7 @@
 //! Compatibility facade over the IR model for the lowering/emission stages.
 //! The binary WinMD reader has been removed; all metadata now comes from ir.zig.
 const ir = @import("ir.zig");
+const oom = @import("oom.zig");
 
 pub const Bundle = ir.Bundle;
 pub const Name = ir.Name;
@@ -22,7 +23,7 @@ pub const parentKey = ir.parentKey;
 pub const constUnsigned = ir.constUnsigned;
 
 pub fn tryNameJoin(arena: std.mem.Allocator, a: []const u8, b: []const u8) []const u8 {
-    return std.fmt.allocPrint(arena, "{s}.{s}", .{ a, b }) catch @panic("oom");
+    return std.fmt.allocPrint(arena, "{s}.{s}", .{ a, b }) catch oom.fail();
 }
 
 const std = @import("std");

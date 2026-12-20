@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: ISC
 const std = @import("std");
+const oom = @import("oom.zig");
 const ir = @import("ir.zig");
 const md = @import("md.zig");
 const naming = @import("naming.zig");
@@ -241,7 +242,7 @@ pub const Db = struct {
         if (self.parent[td]) |p| {
             self.resolveName(p);
             self.ns[td] = self.ns[p];
-            self.full[td] = std.fmt.allocPrint(self.arena, "{s}.{s}", .{ self.full[p], own }) catch @panic("oom");
+            self.full[td] = std.fmt.allocPrint(self.arena, "{s}.{s}", .{ self.full[p], own }) catch oom.fail();
             self.top[td] = self.top[p];
         } else {
             self.ns[td] = rec.str("namespace");
@@ -438,7 +439,7 @@ pub const Db = struct {
             var cand: []const u8 = self.short[td];
             var suffix: u32 = 2;
             while (self.nestedNameConflict(td, p, cand)) : (suffix += 1) {
-                cand = std.fmt.allocPrint(self.arena, "{s}_{d}", .{ self.short[td], suffix }) catch @panic("oom");
+                cand = std.fmt.allocPrint(self.arena, "{s}_{d}", .{ self.short[td], suffix }) catch oom.fail();
             }
             self.emit_name[td] = cand;
         } else {

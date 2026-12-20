@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: ISC
 const std = @import("std");
+const oom = @import("oom.zig");
 
 /// Zig keywords + primitive type names that must be escaped when used as identifiers.
 const keywords = [_][]const u8{
@@ -36,7 +37,7 @@ pub fn isPlainIdent(name: []const u8) bool {
 /// Render an identifier for use in a declaration position, escaping with `@"..."` when needed.
 pub fn ident(arena: std.mem.Allocator, name: []const u8) []const u8 {
     if (isPlainIdent(name) and !isKeyword(name)) return name;
-    return std.fmt.allocPrint(arena, "@\"{s}\"", .{name}) catch @panic("oom");
+    return std.fmt.allocPrint(arena, "@\"{s}\"", .{name}) catch oom.fail();
 }
 
 /// Namespace segment / file name conversion: insert `_` before an uppercase letter that
@@ -46,9 +47,9 @@ pub fn snake(arena: std.mem.Allocator, name: []const u8) []const u8 {
     var out: std.ArrayList(u8) = .empty;
     for (name, 0..) |c, i| {
         if (i > 0 and std.ascii.isUpper(c) and std.ascii.isLower(name[i - 1])) {
-            out.append(arena, '_') catch @panic("oom");
+            out.append(arena, '_') catch oom.fail();
         }
-        out.append(arena, std.ascii.toLower(c)) catch @panic("oom");
+        out.append(arena, std.ascii.toLower(c)) catch oom.fail();
     }
     return out.items;
 }
@@ -74,16 +75,16 @@ pub fn namespacePath(arena: std.mem.Allocator, full: []const u8) NamespacePath {
     var it = std.mem.splitScalar(u8, rel, '.');
     while (it.next()) |seg| {
         if (seg.len == 0) continue;
-        segs.append(arena, snake(arena, seg)) catch @panic("oom");
-        alias.appendSlice(arena, seg) catch @panic("oom");
+        segs.append(arena, snake(arena, seg)) catch oom.fail();
+        alias.appendSlice(arena, seg) catch oom.fail();
     }
     var path: std.ArrayList(u8) = .empty;
-    path.appendSlice(arena, "src/win32") catch @panic("oom");
+    path.appendSlice(arena, "src/win32") catch oom.fail();
     for (segs.items) |s| {
-        path.append(arena, '/') catch @panic("oom");
-        path.appendSlice(arena, s) catch @panic("oom");
+        path.append(arena, '/') catch oom.fail();
+        path.appendSlice(arena, s) catch oom.fail();
     }
-    path.appendSlice(arena, ".zig") catch @panic("oom");
+    path.appendSlice(arena, ".zig") catch oom.fail();
     return .{ .rel = rel, .segs = segs.items, .file_path = path.items, .alias = alias.items };
 }
 
@@ -92,11 +93,11 @@ pub fn relativeImport(arena: std.mem.Allocator, from_file: []const u8, to_file: 
     var from_dirs: std.ArrayList([]const u8) = .empty;
     var fit = std.mem.splitScalar(u8, from_file, '/');
     var from_parts: std.ArrayList([]const u8) = .empty;
-    while (fit.next()) |d| from_parts.append(arena, d) catch @panic("oom");
-    for (from_parts.items[0 .. from_parts.items.len - 1]) |d| from_dirs.append(arena, d) catch @panic("oom");
+    while (fit.next()) |d| from_parts.append(arena, d) catch oom.fail();
+    for (from_parts.items[0 .. from_parts.items.len - 1]) |d| from_dirs.append(arena, d) catch oom.fail();
     var to_parts: std.ArrayList([]const u8) = .empty;
     var tit = std.mem.splitScalar(u8, to_file, '/');
-    while (tit.next()) |p| to_parts.append(arena, p) catch @panic("oom");
+    while (tit.next()) |p| to_parts.append(arena, p) catch oom.fail();
 
     var common: usize = 0;
     while (common < from_dirs.items.len and common + 1 < to_parts.items.len and
@@ -105,10 +106,10 @@ pub fn relativeImport(arena: std.mem.Allocator, from_file: []const u8, to_file: 
 
     var out: std.ArrayList(u8) = .empty;
     var up = from_dirs.items.len - common;
-    while (up > 0) : (up -= 1) out.appendSlice(arena, "../") catch @panic("oom");
+    while (up > 0) : (up -= 1) out.appendSlice(arena, "../") catch oom.fail();
     for (to_parts.items[common..], 0..) |p, i| {
-        if (i > 0) out.append(arena, '/') catch @panic("oom");
-        out.appendSlice(arena, p) catch @panic("oom");
+        if (i > 0) out.append(arena, '/') catch oom.fail();
+        out.appendSlice(arena, p) catch oom.fail();
     }
     return out.items;
 }

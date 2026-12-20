@@ -19,6 +19,7 @@
 const std = @import("std");
 const ir = @import("ir.zig");
 const md = @import("md.zig");
+const oom = @import("oom.zig");
 const overrides = @import("overrides.zig");
 const lower = @import("lower.zig");
 
@@ -136,7 +137,7 @@ pub fn predictRecordFor(db: *lower.Db, td: u32, pointer_bytes: u32, arch_mask: u
             .offset = offset,
             .alignment = a,
             .size = s,
-        }) catch @panic("oom");
+        }) catch oom.fail();
         if (is_union) {
             // A union member occupies its size rounded up to its own
             // alignment, matching the extent the compiler gives it.

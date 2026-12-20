@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: ISC
 const std = @import("std");
+const oom = @import("oom.zig");
 const ir = @import("ir.zig");
 const naming = @import("naming.zig");
 const overrides = @import("overrides.zig");
@@ -31,9 +32,9 @@ pub const Renderer = struct {
                 return self.renderNamed(n.ns, n.name, is_const, bare);
             },
             .pointer => |child| blk: {
-                const u = ir.unwrapConst(child);
+                const u = ir.unwrapConst(child, self.db.bundle);
                 const pointee_const = is_const or u.const_;
-                const inner_void = ir.unwrapConst(u.inner);
+                const inner_void = ir.unwrapConst(u.inner, self.db.bundle);
                 if (ir.typePrim(inner_void.inner)) |p| {
                     if (p == .void_) {
                         // Legacy projection renders every pointer-to-void as an
@@ -51,12 +52,12 @@ pub const Renderer = struct {
                 } else false;
                 const inner_text = self.render(u.inner, false, if (pointee_is_com) false else true);
                 const prefix: []const u8 = if (bare) "*" else "?*";
-                if (pointee_const) break :blk std.fmt.allocPrint(self.arena, "{s}const {s}", .{ prefix, inner_text }) catch @panic("oom");
-                break :blk std.fmt.allocPrint(self.arena, "{s}{s}", .{ prefix, inner_text }) catch @panic("oom");
+                if (pointee_const) break :blk std.fmt.allocPrint(self.arena, "{s}const {s}", .{ prefix, inner_text }) catch oom.fail();
+                break :blk std.fmt.allocPrint(self.arena, "{s}{s}", .{ prefix, inner_text }) catch oom.fail();
             },
             .byref => |child| blk: {
-                const u = ir.unwrapConst(child);
-                const inner_void = ir.unwrapConst(u.inner);
+                const u = ir.unwrapConst(child, self.db.bundle);
+                const inner_void = ir.unwrapConst(u.inner, self.db.bundle);
                 if (ir.typePrim(inner_void.inner)) |p| {
                     if (p == .void_) {
                         if (bare) break :blk "*anyopaque";
@@ -65,20 +66,20 @@ pub const Renderer = struct {
                 }
                 const inner_text = self.render(u.inner, false, true);
                 const prefix: []const u8 = if (bare) "*" else "?*";
-                if (is_const or u.const_) break :blk std.fmt.allocPrint(self.arena, "{s}const {s}", .{ prefix, inner_text }) catch @panic("oom");
-                break :blk std.fmt.allocPrint(self.arena, "{s}{s}", .{ prefix, inner_text }) catch @panic("oom");
+                if (is_const or u.const_) break :blk std.fmt.allocPrint(self.arena, "{s}const {s}", .{ prefix, inner_text }) catch oom.fail();
+                break :blk std.fmt.allocPrint(self.arena, "{s}{s}", .{ prefix, inner_text }) catch oom.fail();
             },
             .szarray => |child| blk: {
-                const u = ir.unwrapConst(child);
+                const u = ir.unwrapConst(child, self.db.bundle);
                 const inner_text = self.render(u.inner, false, true);
-                break :blk std.fmt.allocPrint(self.arena, "{s}[*]{s}", .{ if (bare) "*" else "?*", inner_text }) catch @panic("oom");
+                break :blk std.fmt.allocPrint(self.arena, "{s}[*]{s}", .{ if (bare) "*" else "?*", inner_text }) catch oom.fail();
             },
             .pinned => |child| self.render(child, is_const, bare),
             .array => |a| blk: {
-                const u = ir.unwrapConst(a.element);
+                const u = ir.unwrapConst(a.element, self.db.bundle);
                 const inner_text = self.render(u.inner, false, true);
                 const n: u32 = if (a.rank == 1 and a.sizes.len >= 1) a.sizes[0] else 1;
-                break :blk std.fmt.allocPrint(self.arena, "[{d}]{s}", .{ n, inner_text }) catch @panic("oom");
+                break :blk std.fmt.allocPrint(self.arena, "[{d}]{s}", .{ n, inner_text }) catch oom.fail();
             },
             .genericInst => |g| self.render(g.generic, is_const, bare),
             .genericTypeParam, .genericMethodParam => "anytype",
@@ -86,25 +87,25 @@ pub const Renderer = struct {
             .systemType => self.unresolved("<system-type>", "System.Type", bare),
             .functionPointer => |m| blk: {
                 const text = self.renderFnPtr(&m);
-                break :blk if (bare) text else std.fmt.allocPrint(self.arena, "?{s}", .{text}) catch @panic("oom");
+                break :blk if (bare) text else std.fmt.allocPrint(self.arena, "?{s}", .{text}) catch oom.fail();
             },
         };
     }
 
     pub fn renderFnPtr(self: *Renderer, m: *const ir.MethodSig) []const u8 {
         var out: std.ArrayList(u8) = .empty;
-        out.appendSlice(self.arena, "*const fn(") catch @panic("oom");
+        out.appendSlice(self.arena, "*const fn(") catch oom.fail();
         for (m.parameter_types, 0..) |p, i| {
-            if (i > 0) out.appendSlice(self.arena, ", ") catch @panic("oom");
-            out.appendSlice(self.arena, self.render(p, false, false)) catch @panic("oom");
+            if (i > 0) out.appendSlice(self.arena, ", ") catch oom.fail();
+            out.appendSlice(self.arena, self.render(p, false, false)) catch oom.fail();
         }
         if (m.vararg()) {
-            if (m.parameter_types.len > 0) out.appendSlice(self.arena, ", ...") catch @panic("oom") else out.appendSlice(self.arena, "...") catch @panic("oom");
+            if (m.parameter_types.len > 0) out.appendSlice(self.arena, ", ...") catch oom.fail() else out.appendSlice(self.arena, "...") catch oom.fail();
         }
         const cc = overrides.callconvFromMethodSig(m);
-        out.print(self.arena, ") callconv({s}) ", .{cc}) catch @panic("oom");
-        out.appendSlice(self.arena, self.render(m.return_type, false, false)) catch @panic("oom");
-        out.appendSlice(self.arena, ";") catch @panic("oom");
+        out.print(self.arena, ") callconv({s}) ", .{cc}) catch oom.fail();
+        out.appendSlice(self.arena, self.render(m.return_type, false, false)) catch oom.fail();
+        out.appendSlice(self.arena, ";") catch oom.fail();
         return out.items;
     }
 
@@ -123,7 +124,7 @@ pub const Renderer = struct {
                     if (std.mem.startsWith(u8, r.text, "zig.")) self.uses_runtime = true;
                     if (r.optional) {
                         if (bare) return r.text;
-                        return std.fmt.allocPrint(self.arena, "?{s}", .{r.text}) catch @panic("oom");
+                        return std.fmt.allocPrint(self.arena, "?{s}", .{r.text}) catch oom.fail();
                     }
                     return r.text;
                 },
@@ -134,17 +135,17 @@ pub const Renderer = struct {
         if (self.db.isPointerLike(ns, name)) {
             if (bare) return qual;
             if (self.db.isCom(ns, name)) {
-                return std.fmt.allocPrint(self.arena, "?*{s}", .{qual}) catch @panic("oom");
+                return std.fmt.allocPrint(self.arena, "?*{s}", .{qual}) catch oom.fail();
             }
-            return std.fmt.allocPrint(self.arena, "?{s}", .{qual}) catch @panic("oom");
+            return std.fmt.allocPrint(self.arena, "?{s}", .{qual}) catch oom.fail();
         }
         return qual;
     }
 
     fn stringType(self: *Renderer, elem: []const u8, is_const: bool, bare: bool) []const u8 {
         const opt: []const u8 = if (bare) "" else "?";
-        if (is_const) return std.fmt.allocPrint(self.arena, "{s}[*:0]const {s}", .{ opt, elem }) catch @panic("oom");
-        return std.fmt.allocPrint(self.arena, "{s}[*:0]{s}", .{ opt, elem }) catch @panic("oom");
+        if (is_const) return std.fmt.allocPrint(self.arena, "{s}[*:0]const {s}", .{ opt, elem }) catch oom.fail();
+        return std.fmt.allocPrint(self.arena, "{s}[*:0]{s}", .{ opt, elem }) catch oom.fail();
     }
 
     fn unresolved(self: *Renderer, ns: []const u8, name: []const u8, bare: bool) []const u8 {
@@ -163,9 +164,9 @@ pub const Renderer = struct {
             return overrides.typeRename(name);
         }
         if (self.db.ns_map.get(ns) == null) return self.unresolved(ns, name, true);
-        self.imports.put(self.arena, ns, {}) catch @panic("oom");
+        self.imports.put(self.arena, ns, {}) catch oom.fail();
         const alias = naming.namespacePath(self.arena, ns).alias;
-        return std.fmt.allocPrint(self.arena, "{s}.{s}", .{ alias, overrides.typeRename(name) }) catch @panic("oom");
+        return std.fmt.allocPrint(self.arena, "{s}.{s}", .{ alias, overrides.typeRename(name) }) catch oom.fail();
     }
 
     fn resolveNestedPath(self: *Renderer, ns: []const u8, name: []const u8) []const u8 {
@@ -175,7 +176,7 @@ pub const Renderer = struct {
         const cands = self.db.lookup(ns, first);
         if (cands.len == 0) return self.unresolved(ns, name, true);
         var segments: std.ArrayList([]const u8) = .empty;
-        while (it.next()) |seg| segments.append(arena, seg) catch @panic("oom");
+        while (it.next()) |seg| segments.append(arena, seg) catch oom.fail();
 
         var fallback: ?[]const u8 = null;
         for (cands) |c| {
@@ -190,7 +191,7 @@ pub const Renderer = struct {
         const arena = self.arena;
         const same_top = self.db.top[base] == self.cur_top;
         var out: std.ArrayList(u8) = .empty;
-        if (!same_top) out.appendSlice(arena, self.db.emit_name[base]) catch @panic("oom");
+        if (!same_top) out.appendSlice(arena, self.db.emit_name[base]) catch oom.fail();
         var cur = base;
         for (segments) |seg| {
             var next: ?u32 = null;
@@ -201,8 +202,8 @@ pub const Renderer = struct {
                 }
             }
             cur = next orelse return null;
-            if (out.items.len > 0) out.append(arena, '.') catch @panic("oom");
-            out.appendSlice(arena, self.db.emit_name[cur]) catch @panic("oom");
+            if (out.items.len > 0) out.append(arena, '.') catch oom.fail();
+            out.appendSlice(arena, self.db.emit_name[cur]) catch oom.fail();
         }
         if (out.items.len == 0) return null;
         return out.items;
