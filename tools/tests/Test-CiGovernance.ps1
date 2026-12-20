@@ -22,10 +22,15 @@ function Assert-SelfTestAfterPipeline {
     param([string]$Text, [string]$Name)
     $pipeline = 'tools/Invoke-Tests.ps1 -Determinism'
     $selfTest = 'dotnet run --project exporter/WinmdExporter -c Release -- --self-test'
+    $explicitManifest = '--self-test-real-manifest zig-out/winmd/assemblies.json'
     $pipelineMatches = [regex]::Matches($Text, [regex]::Escape($pipeline))
     $selfTestMatches = [regex]::Matches($Text, [regex]::Escape($selfTest))
     Assert-Condition ($pipelineMatches.Count -eq 1) "$Name must run the full pipeline exactly once"
     Assert-Condition ($selfTestMatches.Count -eq 1) "$Name must run exporter self-tests exactly once"
+    # The self-test must name the manifest explicitly. Without it the tool
+    # reports the real-metadata determinism check as not run, and the job
+    # passes without ever having exercised the real input.
+    Assert-Condition ($Text.Contains($explicitManifest)) "$Name must pass the real WinMD manifest to the exporter self-test explicitly"
     if ($pipelineMatches.Count -eq 1 -and $selfTestMatches.Count -eq 1) {
         Assert-Condition ($selfTestMatches[0].Index -gt $pipelineMatches[0].Index) "$Name must run exporter self-tests after the full pipeline generates the real WinMD manifest"
     }

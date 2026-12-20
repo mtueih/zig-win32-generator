@@ -67,7 +67,10 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'full verification failed' }
       - name: Exporter Release self-tests
         shell: pwsh
-        run: dotnet run --project exporter/WinmdExporter -c Release -- --self-test
+        # The explicit manifest path makes the real-metadata determinism check
+        # run against the input the pipeline just downloaded, rather than
+        # relying on the tool finding it.
+        run: dotnet run --project exporter/WinmdExporter -c Release -- --self-test --self-test-real-manifest zig-out/winmd/assemblies.json
       - name: Assert generated package pins the exact locked Zig version
         shell: pwsh
         run: |

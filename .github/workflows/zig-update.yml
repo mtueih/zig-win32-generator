@@ -105,7 +105,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'verification tool tests failed' }
           pwsh -NoProfile -File tools/Invoke-Tests.ps1 -Determinism
           if ($LASTEXITCODE -ne 0) { throw 'candidate verification failed' }
-          dotnet run --project exporter/WinmdExporter -c Release -- --self-test
+          dotnet run --project exporter/WinmdExporter -c Release -- --self-test --self-test-real-manifest zig-out/winmd/assemblies.json
           if ($LASTEXITCODE -ne 0) { throw 'exporter self-tests failed' }
       - name: Compare generated library
         id: compare
