@@ -37,9 +37,31 @@ if ([string]$lock.binding_version -notmatch '^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za
     throw "invalid binding_version in $Path"
 }
 
+# The .NET SDK used to build WinmdExporter is pinned exactly, like every other
+# toolchain input. lock.json does not carry it today, so the default below is the
+# pinned value; if a dotnet_sdk_version key is ever added, it is validated and
+# preferred here. Read the raw key explicitly: PowerShell property access is
+# case-insensitive and would otherwise bind to the DotnetSdkVersion output
+# property instead of the JSON key.
+$defaultDotnetSdkVersion = '10.0.405'
+$rawDotnetSdkVersion = if ($null -ne $lock.PSObject.Properties['dotnet_sdk_version']) {
+    [string]$lock.dotnet_sdk_version
+} else {
+    $null
+}
+$dotnetSdkVersion = if ([string]::IsNullOrWhiteSpace($rawDotnetSdkVersion)) {
+    $defaultDotnetSdkVersion
+} else {
+    if ($rawDotnetSdkVersion -notmatch '^[0-9]+\.[0-9]+\.[0-9]+$') {
+        throw "invalid dotnet_sdk_version in $Path"
+    }
+    $rawDotnetSdkVersion
+}
+
 [pscustomobject]@{
     BindingVersion              = [string]$lock.binding_version
     ZigVersion                  = [string]$lock.zig_version
+    DotnetSdkVersion             = $dotnetSdkVersion
     Win32metadataVersion        = [string]$lock.win32metadata_version
     Win32metadataNupkgSha256    = ([string]$lock.win32metadata_nupkg_sha256).ToLowerInvariant()
 }

@@ -20,6 +20,7 @@ $expectedPins = @{
     'mlugg/setup-zig' = 'd1434d08867e3ee9daa34448df10607b98908d29'
     'actions/cache' = '55cc8345863c7cc4c66a329aec7e433d2d1c52a9'
     'actions/upload-artifact' = 'cf430e030ddbb5b0abf93d22962f4752f3646cd9'
+    'actions/setup-python' = '42375524e23c412d93fb67b49958b491f2d45f13'
 }
 
 foreach ($file in Get-ChildItem -LiteralPath $workflowDir -Filter '*.yml' -File) {
@@ -46,6 +47,10 @@ Assert-Condition ($verify -match 'dotnet run --project exporter/WinmdExporter -c
 Assert-Condition ($verify.Contains('tools/tests/Test-PsTools.ps1') -and $verify.Contains('tools/tests/Invoke-VerifyToolTests.ps1')) 'verify must run both PowerShell test suites'
 Assert-Condition ($verify.Contains('tools/Invoke-Tests.ps1 -Determinism')) 'verify must run full pipeline/determinism/ABI/runtime suite'
 Assert-Condition ($verify -match "cancel-in-progress:\s*\$\{\{ github.event_name == 'pull_request' \}\}") 'required main checks must not be cancelled by a later push'
+Assert-Condition ($verify.Contains('tools/tests/Test-IrSchema.ps1')) 'verify must run the IR v2 schema test so the schema contract cannot silently rot'
+Assert-Condition ($verify.Contains('WIN32ZIG_PYTHON') -and $verify.Contains('actions/setup-python@42375524e23c412d93fb67b49958b491f2d45f13')) 'verify must pin the Python interpreter used by the IR schema test and expose it as WIN32ZIG_PYTHON'
+Assert-Condition ($verify.Contains('dotnet-version: ${{ steps.lock.outputs.dotnet_sdk_version }}') -and -not ($verify -match "dotnet-version:\s*'10\.0\.x'")) 'verify must use the locked .NET SDK version, not a floating 10.0.x'
+Assert-Condition ($verify.Contains('tools/tests/Test-PackageZigPin.ps1')) 'verify must assert the generated package pins the exact locked Zig version'
 
 foreach ($name in @('win32metadata-update.yml', 'zig-update.yml')) {
     $text = Get-Content -LiteralPath (Join-Path $workflowDir $name) -Raw
@@ -64,6 +69,10 @@ $zigUpdate = Get-Content -LiteralPath (Join-Path $workflowDir 'zig-update.yml') 
 Assert-Condition ($zigUpdate.Contains('$LASTEXITCODE -notin @(0, 2)')) 'directory differences must remain reviewable instead of aborting the candidate PR'
 $governance = Get-Content -LiteralPath (Join-Path $repoRoot '.github/CI-GOVERNANCE.md') -Raw
 Assert-Condition ($governance.Contains('repository administrator') -and $governance.Contains('`verify`') -and $governance.Contains('No protected') ) 'governance must document administrator-owned protection without claiming it exists'
+$releasePath = Join-Path $repoRoot '.github/RELEASE.md'
+Assert-Condition (Test-Path -LiteralPath $releasePath -PathType Leaf) 'RELEASE.md runbook must exist so the release process is concrete and checkable'
+$release = Get-Content -LiteralPath $releasePath -Raw
+Assert-Condition ($release.Contains('binding_version') -and $release.Contains('signed') -and $release.Contains('SHA-256') -and $release.Contains('No tag and no GitHub release exist') ) 'RELEASE.md must tie the release to lock.json binding_version and state plainly that no tag or release exists yet'
 
 if ($failures.Count -gt 0) {
     $failures | ForEach-Object { Write-Host "FAIL $_" }

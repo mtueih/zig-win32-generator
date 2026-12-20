@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: ISC
 name: Read lock
-description: Exposes the pinned toolchain and win32metadata values from lock.json as action outputs.
+description: Exposes the pinned toolchain, .NET SDK, and win32metadata values from lock.json as action outputs.
 
 inputs:
   lock-file:
@@ -12,6 +12,9 @@ outputs:
   zig_version:
     description: Pinned Zig version.
     value: ${{ steps.read.outputs.zig_version }}
+  dotnet_sdk_version:
+    description: Pinned .NET SDK version for the WinmdExporter build.
+    value: ${{ steps.read.outputs.dotnet_sdk_version }}
   win32metadata_version:
     description: Pinned win32metadata release version.
     value: ${{ steps.read.outputs.win32metadata_version }}
@@ -28,5 +31,6 @@ runs:
         $path = '${{ inputs.lock-file }}'
         $lock = & (Join-Path $PWD 'tools/Get-Lock.ps1') -Path $path
         "zig_version=$($lock.ZigVersion)" >> $env:GITHUB_OUTPUT
+        "dotnet_sdk_version=$($lock.DotnetSdkVersion)" >> $env:GITHUB_OUTPUT
         "win32metadata_version=$($lock.Win32metadataVersion)" >> $env:GITHUB_OUTPUT
         "win32metadata_nupkg_sha256=$($lock.Win32metadataNupkgSha256)" >> $env:GITHUB_OUTPUT

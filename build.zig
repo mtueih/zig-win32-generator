@@ -9,6 +9,7 @@ pub fn build(b: *std.Build) void {
     const Lock = struct {
         binding_version: []const u8,
         zig_version: []const u8,
+        dotnet_sdk_version: ?[]const u8 = null,
         win32metadata_version: []const u8,
         win32metadata_nupkg_sha256: []const u8,
     };

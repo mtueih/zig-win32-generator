@@ -48,3 +48,31 @@ review. Even a `safeAdditive: true` result does not permit automatic merging.
 External actions are pinned to full commit SHAs with their reviewed release tag
 in a comment. Dependabot proposes action updates weekly; those proposals receive
 the same independent verification and human review.
+
+## Exact-version constraints
+
+The generator requires one exact Zig version. `build.zig` panics unless
+`builtin.zig_version` equals the `zig_version` pinned in `lock.json` exactly; a
+newer or older Zig is rejected, not merely warned about. This is deliberate: one
+exact version keeps generated output byte-for-byte reproducible.
+
+The generated package's `build.zig.zon` only declares `.minimum_zig_version`,
+which reads as "at least this version" and therefore under-constrains what
+actually works: a consumer could build the package with a Zig version newer than
+the pinned one even though the generator itself rejects that version. The
+constraint that actually works is the exact locked Zig version, and the `verify`
+workflow enforces it: the step `tools/tests/Test-PackageZigPin.ps1` fails the
+build when the generated package's `.minimum_zig_version` is not exactly the
+locked Zig version. `.github/RELEASE.md` documents this constraint for anyone
+cutting a release.
+
+The IR v2 JSON Schema contract (`schema/ir-v2.schema.json`) is executed in CI by
+`tools/tests/Test-IrSchema.ps1`, which the `verify` workflow runs with a pinned
+`actions/setup-python` interpreter (exposed to the script as `WIN32ZIG_PYTHON`).
+The schema is a structural contract; the Zig loader in `src/ir.zig` remains
+authoritative for semantic checks. The `Test-CiGovernance.ps1` static policy
+asserts that the IR schema test stays wired into `verify.yml` and that `verify.yml`
+uses the locked .NET SDK version rather than a floating `10.0.x`.
+
+See `.github/RELEASE.md` for the concrete, checkable release process and the
+branch-protection configuration an administrator must apply.
