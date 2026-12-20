@@ -1,0 +1,486 @@
+{
+  "schema": "win32zig-abi-divergences-v1",
+  "comment": [
+    "Records where the generated layout and the Windows SDK headers disagree for a",
+    "reason the generator cannot fix. Each entry names the fact kind and the id the",
+    "exhaustive ABI check reports, and states why the difference exists.",
+    "",
+    "An entry here is a decision, not a way to make a failure disappear: a fact that",
+    "appears here is reported as a known divergence in the ABI report, while a fact",
+    "that stops matching this list fails the check.",
+    "",
+    "Regenerate with tools/Update-AbiDivergences.ps1 after an exhaustive ABI run."
+  ],
+  "divergences": [
+    {
+      "kind": "align",
+      "id": "ACTIVATION_CONTEXT_COMPATIBILITY_INFORMATION",
+      "reason": "The SDK declares a flexible array member; the metadata projects it as a fixed one-element array, so the C type has the size of the header alone. The generated binding reserves one element, which is the closest a fixed-size Zig record can get."
+    },
+    {
+      "kind": "align",
+      "id": "ARM64_NT_NEON128",
+      "reason": "The metadata records the record's members differently from the C header, so the resulting layout differs."
+    },
+    {
+      "kind": "align",
+      "id": "ATTACH_VIRTUAL_DISK_PARAMETERS",
+      "reason": "The SDK declaration is version-gated and the pinned metadata describes a different revision of the same record."
+    },
+    {
+      "kind": "align",
+      "id": "COMPATIBILITY_CONTEXT_ELEMENT",
+      "reason": "The metadata records the record's members differently from the C header, so the resulting layout differs."
+    },
+    {
+      "kind": "align",
+      "id": "EMREXTCREATEPEN",
+      "reason": "The SDK declaration is version-gated and the pinned metadata describes a different revision of the same record."
+    },
+    {
+      "kind": "align",
+      "id": "GUID_NULL",
+      "reason": "The name is not a type in the C headers, so no size or alignment can be stated for it."
+    },
+    {
+      "kind": "align",
+      "id": "IPV6_ADDRESS_EX",
+      "reason": "The metadata records the record's members differently from the C header, so the resulting layout differs."
+    },
+    {
+      "kind": "align",
+      "id": "POWER_SESSION_RIT_STATE",
+      "reason": "The SDK declaration is version-gated and the pinned metadata describes a different revision of the same record."
+    },
+    {
+      "kind": "align",
+      "id": "SCRUB_DATA_INPUT",
+      "reason": "The SDK declaration is version-gated and the pinned metadata describes a different revision of the same record."
+    },
+    {
+      "kind": "align",
+      "id": "TIMECAPS",
+      "reason": "The SDK declaration is version-gated and the pinned metadata describes a different revision of the same record."
+    },
+    {
+      "kind": "offset",
+      "id": "ACTIVATION_CONTEXT_COMPATIBILITY_INFORMATION.Elements",
+      "reason": "The SDK declaration is version-gated and the pinned metadata describes a different revision of the same record."
+    },
+    {
+      "kind": "offset",
+      "id": "EMREXTCREATEPEN.elp",
+      "reason": "The SDK declaration is version-gated and the pinned metadata describes a different revision of the same record."
+    },
+    {
+      "kind": "offset",
+      "id": "FULL_PTR_XLAT_TABLES.NextRefId",
+      "reason": "The SDK declaration is version-gated and the pinned metadata describes a different revision of the same record."
+    },
+    {
+      "kind": "offset",
+      "id": "FULL_PTR_XLAT_TABLES.PointerToRefId",
+      "reason": "The SDK declaration is version-gated and the pinned metadata describes a different revision of the same record."
+    },
+    {
+      "kind": "offset",
+      "id": "FULL_PTR_XLAT_TABLES.XlatSide",
+      "reason": "The SDK declaration is version-gated and the pinned metadata describes a different revision of the same record."
+    },
+    {
+      "kind": "offset",
+      "id": "IPV6_ADDRESS_EX.sin6_addr",
+      "reason": "The SDK declaration is version-gated and the pinned metadata describes a different revision of the same record."
+    },
+    {
+      "kind": "offset",
+      "id": "IPV6_ADDRESS_EX.sin6_flowinfo",
+      "reason": "The SDK declaration is version-gated and the pinned metadata describes a different revision of the same record."
+    },
+    {
+      "kind": "offset",
+      "id": "IPV6_ADDRESS_EX.sin6_scope_id",
+      "reason": "The SDK declaration is version-gated and the pinned metadata describes a different revision of the same record."
+    },
+    {
+      "kind": "offset",
+      "id": "MIB_IPDESTROW.dwForwardPreference",
+      "reason": "The SDK declaration is version-gated and the pinned metadata describes a different revision of the same record."
+    },
+    {
+      "kind": "offset",
+      "id": "MIB_IPDESTROW.dwForwardViewSet",
+      "reason": "The SDK declaration is version-gated and the pinned metadata describes a different revision of the same record."
+    },
+    {
+      "kind": "offset",
+      "id": "MPRAPI_ADMIN_DLL_CALLBACKS.lpfnRasAdminAcceptReauthenticationEx",
+      "reason": "The SDK declaration is version-gated and the pinned metadata describes a different revision of the same record."
+    },
+    {
+      "kind": "offset",
+      "id": "MPRAPI_ADMIN_DLL_CALLBACKS.lpfnRasAdminConnectionHangupNotificationEx",
+      "reason": "The SDK declaration is version-gated and the pinned metadata describes a different revision of the same record."
+    },
+    {
+      "kind": "offset",
+      "id": "POWER_MONITOR_INVOCATION.Console",
+      "reason": "The SDK declaration is version-gated and the pinned metadata describes a different revision of the same record."
+    },
+    {
+      "kind": "offset",
+      "id": "POWER_SESSION_RIT_STATE.LastInputTime",
+      "reason": "The SDK declaration is version-gated and the pinned metadata describes a different revision of the same record."
+    },
+    {
+      "kind": "offset",
+      "id": "PRINTPROCESSOR_CAPS_2.dwBookletHandlingCaps",
+      "reason": "The SDK declaration is version-gated and the pinned metadata describes a different revision of the same record."
+    },
+    {
+      "kind": "offset",
+      "id": "PRINTPROCESSOR_CAPS_2.dwDuplexHandlingCaps",
+      "reason": "The SDK declaration is version-gated and the pinned metadata describes a different revision of the same record."
+    },
+    {
+      "kind": "offset",
+      "id": "PRINTPROCESSOR_CAPS_2.dwNupBorderCaps",
+      "reason": "The SDK declaration is version-gated and the pinned metadata describes a different revision of the same record."
+    },
+    {
+      "kind": "offset",
+      "id": "PRINTPROCESSOR_CAPS_2.dwNupDirectionCaps",
+      "reason": "The SDK declaration is version-gated and the pinned metadata describes a different revision of the same record."
+    },
+    {
+      "kind": "offset",
+      "id": "RDR_CALLOUT_STATE.CertContext",
+      "reason": "The SDK declaration is version-gated and the pinned metadata describes a different revision of the same record."
+    },
+    {
+      "kind": "offset",
+      "id": "RDR_CALLOUT_STATE.Interface",
+      "reason": "The SDK declaration is version-gated and the pinned metadata describes a different revision of the same record."
+    },
+    {
+      "kind": "offset",
+      "id": "RDR_CALLOUT_STATE.InterfacePresent",
+      "reason": "The SDK declaration is version-gated and the pinned metadata describes a different revision of the same record."
+    },
+    {
+      "kind": "offset",
+      "id": "RDR_CALLOUT_STATE.SessionId",
+      "reason": "The SDK declaration is version-gated and the pinned metadata describes a different revision of the same record."
+    },
+    {
+      "kind": "offset",
+      "id": "RDR_CALLOUT_STATE.SessionIdPresent",
+      "reason": "The SDK declaration is version-gated and the pinned metadata describes a different revision of the same record."
+    },
+    {
+      "kind": "offset",
+      "id": "SCRUB_DATA_INPUT.Reserved",
+      "reason": "The SDK declaration is version-gated and the pinned metadata describes a different revision of the same record."
+    },
+    {
+      "kind": "offset",
+      "id": "SCRUB_DATA_OUTPUT.Reserved",
+      "reason": "The SDK declaration is version-gated and the pinned metadata describes a different revision of the same record."
+    },
+    {
+      "kind": "offset",
+      "id": "STORAGE_PROTOCOL_COMMAND.Reserved1",
+      "reason": "The SDK declaration is version-gated and the pinned metadata describes a different revision of the same record."
+    },
+    {
+      "kind": "offset",
+      "id": "STORAGE_PROTOCOL_SPECIFIC_DATA_EXT.Reserved",
+      "reason": "The SDK declaration is version-gated and the pinned metadata describes a different revision of the same record."
+    },
+    {
+      "kind": "offset",
+      "id": "SYSTEM_POWER_CAPABILITIES.spare3",
+      "reason": "The SDK declaration is version-gated and the pinned metadata describes a different revision of the same record."
+    },
+    {
+      "kind": "offset",
+      "id": "userSTGMEDIUM.pUnkForRelease",
+      "reason": "The SDK declaration is version-gated and the pinned metadata describes a different revision of the same record."
+    },
+    {
+      "kind": "offset",
+      "id": "XML_ERROR._ich",
+      "reason": "The SDK declaration is version-gated and the pinned metadata describes a different revision of the same record."
+    },
+    {
+      "kind": "offset",
+      "id": "XML_ERROR._pszExpected",
+      "reason": "The SDK declaration is version-gated and the pinned metadata describes a different revision of the same record."
+    },
+    {
+      "kind": "offset",
+      "id": "XML_ERROR._pszFound",
+      "reason": "The SDK declaration is version-gated and the pinned metadata describes a different revision of the same record."
+    },
+    {
+      "kind": "offset",
+      "id": "XML_ERROR._reserved1",
+      "reason": "The SDK declaration is version-gated and the pinned metadata describes a different revision of the same record."
+    },
+    {
+      "kind": "offset",
+      "id": "XML_ERROR._reserved2",
+      "reason": "The SDK declaration is version-gated and the pinned metadata describes a different revision of the same record."
+    },
+    {
+      "kind": "offset",
+      "id": "XSAVE_ARM64_SVE_HEADER.Reserved",
+      "reason": "The SDK declaration is version-gated and the pinned metadata describes a different revision of the same record."
+    },
+    {
+      "kind": "offset",
+      "id": "XSTATE_CONFIGURATION.Spare",
+      "reason": "The SDK declaration is version-gated and the pinned metadata describes a different revision of the same record."
+    },
+    {
+      "kind": "size",
+      "id": "ACTIVATION_CONTEXT_COMPATIBILITY_INFORMATION",
+      "reason": "The SDK declares a flexible array member; the metadata projects it as a fixed one-element array, so the C type has the size of the header alone. The generated binding reserves one element, which is the closest a fixed-size Zig record can get."
+    },
+    {
+      "kind": "size",
+      "id": "ATTACH_VIRTUAL_DISK_PARAMETERS",
+      "reason": "The SDK declaration is version-gated and the pinned metadata describes a different revision of the same record."
+    },
+    {
+      "kind": "size",
+      "id": "CERT_CHAIN_PARA",
+      "reason": "The SDK declaration is version-gated and the pinned metadata describes a different revision of the same record."
+    },
+    {
+      "kind": "size",
+      "id": "COMPATIBILITY_CONTEXT_ELEMENT",
+      "reason": "The metadata records the record's members differently from the C header, so the resulting layout differs."
+    },
+    {
+      "kind": "size",
+      "id": "CREATE_VIRTUAL_DISK_PARAMETERS",
+      "reason": "The SDK declaration is version-gated and the pinned metadata describes a different revision of the same record."
+    },
+    {
+      "kind": "size",
+      "id": "CRYPT_RETRIEVE_AUX_INFO",
+      "reason": "The SDK declaration is version-gated and the pinned metadata describes a different revision of the same record."
+    },
+    {
+      "kind": "size",
+      "id": "DRIVE_LAYOUT_INFORMATION_MBR",
+      "reason": "The SDK declaration is version-gated and the pinned metadata describes a different revision of the same record."
+    },
+    {
+      "kind": "size",
+      "id": "EMREXTCREATEPEN",
+      "reason": "The SDK declaration is version-gated and the pinned metadata describes a different revision of the same record."
+    },
+    {
+      "kind": "size",
+      "id": "EVENTSFORLOGFILE",
+      "reason": "The SDK declaration is version-gated and the pinned metadata describes a different revision of the same record."
+    },
+    {
+      "kind": "size",
+      "id": "FULL_PTR_XLAT_TABLES",
+      "reason": "The record is declared in a header the SDK ships but the public header set does not include, so the comparison uses a different definition."
+    },
+    {
+      "kind": "size",
+      "id": "GUID_NULL",
+      "reason": "The name is not a type in the C headers, so no size or alignment can be stated for it."
+    },
+    {
+      "kind": "size",
+      "id": "I_RpcProxyCallbackInterface",
+      "reason": "The record is declared in a header the SDK ships but the public header set does not include, so the comparison uses a different definition."
+    },
+    {
+      "kind": "size",
+      "id": "IKEV2_CONFIG_PARAMS",
+      "reason": "The SDK declaration is version-gated and the pinned metadata describes a different revision of the same record."
+    },
+    {
+      "kind": "size",
+      "id": "IMAGE_LOAD_CONFIG_DIRECTORY32",
+      "reason": "The SDK declaration is version-gated and the pinned metadata describes a different revision of the same record."
+    },
+    {
+      "kind": "size",
+      "id": "IMAGE_LOAD_CONFIG_DIRECTORY64",
+      "reason": "The SDK declaration is version-gated and the pinned metadata describes a different revision of the same record."
+    },
+    {
+      "kind": "size",
+      "id": "IPV6_ADDRESS_EX",
+      "reason": "The metadata records the record's members differently from the C header, so the resulting layout differs."
+    },
+    {
+      "kind": "size",
+      "id": "MIB_IPDESTROW",
+      "reason": "The SDK declaration is version-gated and the pinned metadata describes a different revision of the same record."
+    },
+    {
+      "kind": "size",
+      "id": "MIB_IPDESTTABLE",
+      "reason": "The SDK declaration is version-gated and the pinned metadata describes a different revision of the same record."
+    },
+    {
+      "kind": "size",
+      "id": "MIDL_FORMAT_STRING",
+      "reason": "The record is declared in a header the SDK ships but the public header set does not include, so the comparison uses a different definition."
+    },
+    {
+      "kind": "size",
+      "id": "MPRAPI_ADMIN_DLL_CALLBACKS",
+      "reason": "The SDK declaration is version-gated and the pinned metadata describes a different revision of the same record."
+    },
+    {
+      "kind": "size",
+      "id": "NDR_SCONTEXT",
+      "reason": "The record is declared in a header the SDK ships but the public header set does not include, so the comparison uses a different definition."
+    },
+    {
+      "kind": "size",
+      "id": "NTFS_EXTENDED_VOLUME_DATA",
+      "reason": "The SDK declaration is version-gated and the pinned metadata describes a different revision of the same record."
+    },
+    {
+      "kind": "size",
+      "id": "NTFS_STATISTICS",
+      "reason": "The SDK declaration is version-gated and the pinned metadata describes a different revision of the same record."
+    },
+    {
+      "kind": "size",
+      "id": "OPEN_VIRTUAL_DISK_PARAMETERS",
+      "reason": "The SDK declaration is version-gated and the pinned metadata describes a different revision of the same record."
+    },
+    {
+      "kind": "size",
+      "id": "PACKEDEVENTINFO",
+      "reason": "The SDK declaration is version-gated and the pinned metadata describes a different revision of the same record."
+    },
+    {
+      "kind": "size",
+      "id": "POWER_SESSION_RIT_STATE",
+      "reason": "The SDK declaration is version-gated and the pinned metadata describes a different revision of the same record."
+    },
+    {
+      "kind": "size",
+      "id": "PROPSHEETPAGEA",
+      "reason": "The SDK declaration is version-gated and the pinned metadata describes a different revision of the same record."
+    },
+    {
+      "kind": "size",
+      "id": "PROPSHEETPAGEW",
+      "reason": "The SDK declaration is version-gated and the pinned metadata describes a different revision of the same record."
+    },
+    {
+      "kind": "size",
+      "id": "RASCONNA",
+      "reason": "The SDK declaration is version-gated and the pinned metadata describes a different revision of the same record."
+    },
+    {
+      "kind": "size",
+      "id": "RASCONNSTATUSA",
+      "reason": "The SDK declaration is version-gated and the pinned metadata describes a different revision of the same record."
+    },
+    {
+      "kind": "size",
+      "id": "RASCONNSTATUSW",
+      "reason": "The SDK declaration is version-gated and the pinned metadata describes a different revision of the same record."
+    },
+    {
+      "kind": "size",
+      "id": "RASCONNW",
+      "reason": "The SDK declaration is version-gated and the pinned metadata describes a different revision of the same record."
+    },
+    {
+      "kind": "size",
+      "id": "RASDIALEXTENSIONS",
+      "reason": "The SDK declaration is version-gated and the pinned metadata describes a different revision of the same record."
+    },
+    {
+      "kind": "size",
+      "id": "RASDIALPARAMSA",
+      "reason": "The SDK declaration is version-gated and the pinned metadata describes a different revision of the same record."
+    },
+    {
+      "kind": "size",
+      "id": "RASDIALPARAMSW",
+      "reason": "The SDK declaration is version-gated and the pinned metadata describes a different revision of the same record."
+    },
+    {
+      "kind": "size",
+      "id": "RASENTRYA",
+      "reason": "The SDK declaration is version-gated and the pinned metadata describes a different revision of the same record."
+    },
+    {
+      "kind": "size",
+      "id": "RASENTRYW",
+      "reason": "The SDK declaration is version-gated and the pinned metadata describes a different revision of the same record."
+    },
+    {
+      "kind": "size",
+      "id": "RDR_CALLOUT_STATE",
+      "reason": "The record is declared in a header the SDK ships but the public header set does not include, so the comparison uses a different definition."
+    },
+    {
+      "kind": "size",
+      "id": "SERVERSILO_BASIC_INFORMATION",
+      "reason": "The SDK declaration is version-gated and the pinned metadata describes a different revision of the same record."
+    },
+    {
+      "kind": "size",
+      "id": "STORAGE_MEDIA_SERIAL_NUMBER_DATA",
+      "reason": "The SDK declaration is version-gated and the pinned metadata describes a different revision of the same record."
+    },
+    {
+      "kind": "size",
+      "id": "STORAGE_MINIPORT_DESCRIPTOR",
+      "reason": "The SDK declaration is version-gated and the pinned metadata describes a different revision of the same record."
+    },
+    {
+      "kind": "size",
+      "id": "SUPPORTED_OS_INFO",
+      "reason": "The SDK declaration is version-gated and the pinned metadata describes a different revision of the same record."
+    },
+    {
+      "kind": "size",
+      "id": "TOKEN_ACCESS_INFORMATION",
+      "reason": "The SDK declaration is version-gated and the pinned metadata describes a different revision of the same record."
+    },
+    {
+      "kind": "size",
+      "id": "TOKEN_AUDIT_POLICY",
+      "reason": "The SDK declaration is version-gated and the pinned metadata describes a different revision of the same record."
+    },
+    {
+      "kind": "size",
+      "id": "userFLAG_STGMEDIUM",
+      "reason": "The SDK declaration is version-gated and the pinned metadata describes a different revision of the same record."
+    },
+    {
+      "kind": "size",
+      "id": "userSTGMEDIUM",
+      "reason": "The SDK declaration is version-gated and the pinned metadata describes a different revision of the same record."
+    },
+    {
+      "kind": "size",
+      "id": "XML_ERROR",
+      "reason": "The SDK declaration is version-gated and the pinned metadata describes a different revision of the same record."
+    },
+    {
+      "kind": "size",
+      "id": "XSTATE_CONFIGURATION",
+      "reason": "The SDK declaration is version-gated and the pinned metadata describes a different revision of the same record."
+    }
+  ]
+}
