@@ -850,6 +850,34 @@ fn constLess(_: void, a: ConstLine, b: ConstLine) bool {
     return std.mem.lessThan(u8, a.raw_name, b.raw_name);
 }
 
+/// Re-render a constant under a different name.
+///
+/// The rendered line is a declaration, so the name is the only part that
+/// changes. The name is located in the rendered text rather than re-derived
+/// from the metadata, because the renderer already decided how this
+/// particular constant is spelled.
+fn renameConstantLine(arena: std.mem.Allocator, line: ConstLine, new_name: []const u8) ![]const u8 {
+    const prefix = "pub const ";
+    if (!std.mem.startsWith(u8, line.code, prefix)) return line.code;
+    const rest = line.code[prefix.len..];
+    // Find the end of the name: a plain identifier, or a quoted one.
+    var end: usize = 0;
+    if (rest.len > 0 and rest[0] == '@' and rest.len > 1 and rest[1] == '"') {
+        var i: usize = 2;
+        while (i < rest.len) : (i += 1) {
+            if (rest[i] == '\\') {
+                i += 1;
+                continue;
+            }
+            if (rest[i] == '"') break;
+        }
+        end = @min(i + 1, rest.len);
+    } else {
+        while (end < rest.len and (std.ascii.isAlphanumeric(rest[end]) or rest[end] == '_')) : (end += 1) {}
+    }
+    return std.fmt.allocPrint(arena, "{s}{s}{s}", .{ prefix, naming.ident(arena, new_name), rest[end..] });
+}
+
 // ---------------------------------------------------------------------------
 // File emission
 // ---------------------------------------------------------------------------
@@ -940,6 +968,8 @@ fn emitNamespace(
             if (type_names.contains(raw_name)) {
                 override = try std.fmt.allocPrint(arena, "{s}_CONST", .{raw_name});
                 stats.collisions += 1;
+                const reason = std.fmt.allocPrint(arena, "renamed to {s} because a type already uses that name", .{override.?}) catch oom.fail();
+                statsConstWarn(db, raw_name, reason);
             }
             if (renderConstantLine(&r, db, @intCast(fi), ft, override)) |line| {
                 try lines.append(arena, line);
@@ -954,6 +984,30 @@ fn emitNamespace(
             for (lines.items) |line| {
                 if (used_names.contains(line.key) or std.mem.eql(u8, line.key, last_name)) {
                     stats.collisions += 1;
+                    // The name is already taken. Dropping the constant would
+                    // silently remove a declaration from the binding, so the
+                    // constant is renamed instead and the collision is
+                    // reported. The renamed constant is still reachable and
+                    // still in the API inventory.
+                    var renamed: ?[]const u8 = null;
+                    var suffix: u32 = 2;
+                    while (renamed == null) {
+                        const candidate = try std.fmt.allocPrint(arena, "{s}_CONST{d}", .{ line.raw_name, suffix });
+                        if (!used_names.contains(candidate) and !std.mem.eql(u8, candidate, last_name)) {
+                            renamed = candidate;
+                        } else {
+                            suffix += 1;
+                        }
+                    }
+                    const final = renamed.?;
+                    const reason = std.fmt.allocPrint(arena, "renamed to {s} because the name was already taken", .{final}) catch oom.fail();
+                    statsConstWarn(db, line.raw_name, reason);
+                    try used_names.put(arena, final, {});
+                    try skip_bits.put(arena, final, 0);
+                    try decl_names.append(arena, final);
+                    last_name = final;
+                    try body.appendSlice(arena, try renameConstantLine(arena, line, final));
+                    stats.constants += 1;
                     continue;
                 }
                 try used_names.put(arena, line.key, {});
