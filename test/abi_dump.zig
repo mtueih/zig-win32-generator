@@ -21,21 +21,21 @@ fn F(comptime name: []const u8, comptime T: type, comptime c_decl: []const u8) v
 
 pub fn main() void {
     S("GUID", win32.zig.Guid);
-    const F = win32.foundation;
-    S("RECT", F.RECT);
-    O("RECT", F.RECT, "left");
-    O("RECT", F.RECT, "top");
-    O("RECT", F.RECT, "right");
-    O("RECT", F.RECT, "bottom");
-    S("POINT", F.POINT);
-    O("POINT", F.POINT, "x");
-    O("POINT", F.POINT, "y");
-    S("SIZE", F.SIZE);
-    O("SIZE", F.SIZE, "cx");
-    O("SIZE", F.SIZE, "cy");
-    S("FILETIME", F.FILETIME);
-    O("FILETIME", F.FILETIME, "dwLowDateTime");
-    O("FILETIME", F.FILETIME, "dwHighDateTime");
+    const Foundation = win32.foundation;
+    S("RECT", Foundation.RECT);
+    O("RECT", Foundation.RECT, "left");
+    O("RECT", Foundation.RECT, "top");
+    O("RECT", Foundation.RECT, "right");
+    O("RECT", Foundation.RECT, "bottom");
+    S("POINT", Foundation.POINT);
+    O("POINT", Foundation.POINT, "x");
+    O("POINT", Foundation.POINT, "y");
+    S("SIZE", Foundation.SIZE);
+    O("SIZE", Foundation.SIZE, "cx");
+    O("SIZE", Foundation.SIZE, "cy");
+    S("FILETIME", Foundation.FILETIME);
+    O("FILETIME", Foundation.FILETIME, "dwLowDateTime");
+    O("FILETIME", Foundation.FILETIME, "dwHighDateTime");
     S("SECURITY_ATTRIBUTES", win32.security.SECURITY_ATTRIBUTES);
     O("SECURITY_ATTRIBUTES", win32.security.SECURITY_ATTRIBUTES, "nLength");
     O("SECURITY_ATTRIBUTES", win32.security.SECURITY_ATTRIBUTES, "lpSecurityDescriptor");
@@ -124,11 +124,11 @@ pub fn main() void {
     O("VARIANT", VariantStruct, "Anonymous");
     // The innermost anonymous union has no SDK typedef; its storage extent is
     // covered by sizeof(VARIANT), and the named outer fields are checked above.
-    S("DECIMAL", F.DECIMAL);
-    O("DECIMAL", F.DECIMAL, "wReserved");
-    O("DECIMAL", F.DECIMAL, "Anonymous1");
-    O("DECIMAL", F.DECIMAL, "Hi32");
-    O("DECIMAL", F.DECIMAL, "Anonymous2");
+    S("DECIMAL", Foundation.DECIMAL);
+    O("DECIMAL", Foundation.DECIMAL, "wReserved");
+    O("DECIMAL", Foundation.DECIMAL, "Anonymous1");
+    O("DECIMAL", Foundation.DECIMAL, "Hi32");
+    O("DECIMAL", Foundation.DECIMAL, "Anonymous2");
     // Anonymous DECIMAL unions are checked by the synthetic C equivalent in
     // Test-Abi.ps1 and by the named parent offsets above.
     // CY is a union in the SDK; @offsetOf requires a struct. Its storage extent

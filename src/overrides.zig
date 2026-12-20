@@ -63,19 +63,61 @@ pub fn callconvFromUnmanagedAttr(value: u64) []const u8 {
     };
 }
 
-pub fn callconvFromImplMap(cc_raw: u3) []const u8 {
-    return switch (cc_raw) {
-        0 => ".winapi", // IMAGE_SYM_ABSOLUTE / platform default (winapi)
-        1 => ".c", // cdecl
-        2, 3 => ".winapi", // stdcall / platform default
-        4 => x86OnlyCallconv("x86_thiscall"),
-        5 => x86OnlyCallconv("x86_fastcall"),
-        else => unsupportedCallconv(),
+/// The calling convention of an `ImplMap` row.
+///
+/// `ImplMap.attributes` is a `MethodImportAttributes` value. Its calling
+/// convention lives in bits 8..10 (`CallingConventionMask`), not in the low
+/// bits: bit 0 is `ExactSpelling`, bits 1..2 are the character set, and bit 6
+/// is `SetLastError`. Reading the low bits instead therefore reads the
+/// character set and mislabels every exported function as cdecl.
+///
+/// The convention values are the `System.Runtime.InteropServices.CallingConvention`
+/// values that `MethodImportAttributes` encodes:
+///
+/// | Value | Meaning |
+/// | --- | --- |
+/// | `0x01` | WinApi (platform default) |
+/// | `0x02` | Cdecl |
+/// | `0x03` | StdCall |
+/// | `0x04` | ThisCall |
+/// | `0x05` | FastCall |
+pub const ImplMapCallconv = enum(u3) {
+    winapi = 1,
+    cdecl = 2,
+    stdcall = 3,
+    thiscall = 4,
+    fastcall = 5,
+};
+
+/// Extract the calling convention from an `ImplMap` attribute word.
+pub fn implMapCallconv(attributes: u64) ImplMapCallconv {
+    const raw: u3 = @intCast((attributes >> 8) & 0x07);
+    return switch (raw) {
+        1 => .winapi,
+        2 => .cdecl,
+        3 => .stdcall,
+        4 => .thiscall,
+        5 => .fastcall,
+        // 0 is not a valid `CallingConvention` value, but it occurs in the
+        // wild and means "platform default".
+        else => .winapi,
     };
 }
 
-pub fn isSupportedImplMapCallconv(cc_raw: u3) bool {
-    return cc_raw <= 5; // 0=winapi, 1=cdecl, 2=stdcall, 3=thiscall, 4=fastcall, 5=varargs
+pub fn callconvFromImplMap(cc_raw: ImplMapCallconv) []const u8 {
+    return switch (cc_raw) {
+        .winapi => ".winapi",
+        .cdecl => ".c",
+        .stdcall => ".winapi",
+        .thiscall => x86OnlyCallconv("x86_thiscall"),
+        .fastcall => x86OnlyCallconv("x86_fastcall"),
+    };
+}
+
+/// True when the attribute word names a calling convention the generator
+/// supports. Every value in `CallingConventionMask` is supported.
+pub fn isSupportedImplMapCallconv(_: ImplMapCallconv) bool {
+    return true;
 }
 
 pub fn isSupportedUnmanagedCallconv(value: u64) bool {
@@ -169,8 +211,35 @@ test "calling convention mapping preserves x86 thiscall and fastcall" {
     sig.calling_convention = 5;
     sig.calling_convention_name = "VarArgs";
     try std.testing.expectEqualStrings(".c", callconvFromMethodSig(&sig));
-    try std.testing.expect(isSupportedImplMapCallconv(4));
-    try std.testing.expect(isSupportedImplMapCallconv(0)); // winapi/platform default
-    try std.testing.expect(!isSupportedImplMapCallconv(6)); // field/reserved
-    try std.testing.expect(!isSupportedImplMapCallconv(7)); // local/reserved
+    try std.testing.expect(isSupportedImplMapCallconv(ImplMapCallconv.thiscall));
+    try std.testing.expect(isSupportedImplMapCallconv(ImplMapCallconv.winapi));
+}
+
+// The `ImplMap` calling convention is in bits 8..10, not in the low bits.
+//
+// `MethodImportAttributes` puts `ExactSpelling` in bit 0, the character set
+// in bits 1..2 and `SetLastError` in bit 6. Reading the low bits instead
+// mislabels every exported function as cdecl.
+test "ImplMap calling convention is read from the right bits" {
+    // CallingConventionWinApi | CharSetUnicode | ExactSpelling
+    try std.testing.expectEqual(ImplMapCallconv.winapi, implMapCallconv(0x0104 | 0x0001));
+    // CallingConventionCDecl | CharSetAnsi | ExactSpelling
+    try std.testing.expectEqual(ImplMapCallconv.cdecl, implMapCallconv(0x0202 | 0x0001));
+    // CallingConventionStdCall | CharSetUnicode
+    try std.testing.expectEqual(ImplMapCallconv.stdcall, implMapCallconv(0x0300 | 0x0004));
+    // CallingConventionThisCall
+    try std.testing.expectEqual(ImplMapCallconv.thiscall, implMapCallconv(0x0400));
+    // CallingConventionFastCall
+    try std.testing.expectEqual(ImplMapCallconv.fastcall, implMapCallconv(0x0500));
+    // SetLastError must not disturb the convention.
+    try std.testing.expectEqual(ImplMapCallconv.stdcall, implMapCallconv(0x0300 | 0x0040));
+}
+
+// The projected convention has to match what the SDK declares.
+test "ImplMap calling convention maps to the right Zig convention" {
+    try std.testing.expectEqualStrings(".winapi", callconvFromImplMap(.winapi));
+    try std.testing.expectEqualStrings(".c", callconvFromImplMap(.cdecl));
+    try std.testing.expectEqualStrings(".winapi", callconvFromImplMap(.stdcall));
+    try std.testing.expect(std.mem.indexOf(u8, callconvFromImplMap(.thiscall), ".x86_thiscall") != null);
+    try std.testing.expect(std.mem.indexOf(u8, callconvFromImplMap(.fastcall), ".x86_fastcall") != null);
 }
