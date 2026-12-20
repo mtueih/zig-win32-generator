@@ -683,7 +683,14 @@ const manifest_assembly_keys = [_][]const u8{
     "publicKeyHex", "flags", "hashAlgorithm", "path", "fileSize", "sha256",
     "module", "recordCount", "tables",
 };
-const manifest_module_keys = [_][]const u8{ "name", "generation", "mvid", "generationId", "baseGenerationId", "rid", "table", "assembly" };
+/// The keys the `module` object of a v2 manifest may carry.
+///
+/// The JSON Schema requires `name`, `generation`, `mvid`, `generationId` and
+/// `baseGenerationId`, and rejects anything else. The loader has to accept
+/// the same set, or the two halves of the contract disagree about what a
+/// valid manifest is: a file the schema accepts could be rejected by the
+/// loader, and a file the loader accepts could be rejected by the schema.
+const manifest_module_keys = [_][]const u8{ "name", "generation", "mvid", "generationId", "baseGenerationId" };
 const manifest_table_keys = [_][]const u8{ "name", "table", "rows", "emitted", "ridSource" };
 const manifest_totals_keys = [_][]const u8{ "records", "byTable" };
 const manifest_totals_table_keys = [_][]const u8{ "name", "table", "records" };
@@ -734,6 +741,7 @@ fn parseManifest(arena: std.mem.Allocator, bytes: []const u8) LoadError!Manifest
         const module_v = field(ao, "module", where) catch |err| return err;
         const mo = asObject(module_v, where) catch |err| return err;
         checkKeys(mo, &manifest_module_keys, where) catch |err| return err;
+        requireKeys(mo, &manifest_module_keys, where) catch |err| return err;
 
         var a: Assembly = .{
             .source_index = source_index,
@@ -751,15 +759,15 @@ fn parseManifest(arena: std.mem.Allocator, bytes: []const u8) LoadError!Manifest
             .record_count = u32Field(ao, "recordCount", where) catch |err| return err,
             .tables = &.{},
         };
-        if (mo.get("name")) |v| a.module_name = str(&v, where) catch |err| return err;
-        if (mo.get("generation")) |v| {
-            const gen = readU64(&v, where) catch |err| return err;
+        a.module_name = str(try field(mo, "name", where), where) catch |err| return err;
+        {
+            const gen = readU64(try field(mo, "generation", where), where) catch |err| return err;
             if (gen > std.math.maxInt(u16)) return failAt(where, "module generation exceeds u16", .{});
             a.module_generation = @intCast(gen);
         }
-        if (mo.get("mvid")) |v| a.module_mvid = str(&v, where) catch |err| return err;
-        if (mo.get("generationId")) |v| _ = optStr(&v, where) catch |err| return err;
-        if (mo.get("baseGenerationId")) |v| _ = optStr(&v, where) catch |err| return err;
+        a.module_mvid = str(try field(mo, "mvid", where), where) catch |err| return err;
+        _ = optStr(try field(mo, "generationId", where), where) catch |err| return err;
+        _ = optStr(try field(mo, "baseGenerationId", where), where) catch |err| return err;
 
         const raw_tables = asArray(try field(ao, "tables", where), where) catch |err| return err;
         const tables = arena.alloc(TableInfo, raw_tables.len) catch return error.OutOfMemory;
@@ -2372,6 +2380,54 @@ test "manifest parser rejects an unknown property inside an assembly" {
     defer arena_state.deinit();
     const arena = arena_state.allocator();
     try std.testing.expectError(error.InvalidIr, parseManifest(arena, json));
+}
+
+// The JSON Schema requires every field of the `module` object and rejects
+// anything else. The loader has to accept exactly the same set, or the two
+// halves of the IR contract disagree about what a valid manifest is.
+test "manifest parser requires the module fields the schema requires" {
+    const cases = [_]struct { name: []const u8, module: []const u8 }{
+        .{
+            .name = "module without a name",
+            .module = "{\"generation\":0,\"mvid\":\"m\",\"generationId\":\"g\",\"baseGenerationId\":\"b\"}",
+        },
+        .{
+            .name = "module without a generation",
+            .module = "{\"name\":\"a.dll\",\"mvid\":\"m\",\"generationId\":\"g\",\"baseGenerationId\":\"b\"}",
+        },
+        .{
+            .name = "module without an mvid",
+            .module = "{\"name\":\"a.dll\",\"generation\":0,\"generationId\":\"g\",\"baseGenerationId\":\"b\"}",
+        },
+        .{
+            .name = "module without a generationId",
+            .module = "{\"name\":\"a.dll\",\"generation\":0,\"mvid\":\"m\",\"baseGenerationId\":\"b\"}",
+        },
+        .{
+            .name = "module without a baseGenerationId",
+            .module = "{\"name\":\"a.dll\",\"generation\":0,\"mvid\":\"m\",\"generationId\":\"g\"}",
+        },
+        .{
+            .name = "module with a key the schema rejects",
+            .module = "{\"name\":\"a.dll\",\"generation\":0,\"mvid\":\"m\",\"generationId\":\"g\",\"baseGenerationId\":\"b\",\"rid\":1}",
+        },
+    };
+
+    for (cases) |c| {
+        var json_arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+        defer json_arena_state.deinit();
+        const json = try std.fmt.allocPrint(json_arena_state.allocator(),
+            \\{{"format":"winmd-ir","schemaVersion":2,"formatVersion":2,"recordsFile":"records.jsonl",
+            \\"assemblies":[{{"index":0,"identityKey":"A","name":"N","version":"1.0.0.0","culture":null,
+            \\"publicKeyToken":null,"publicKeyHex":null,"flags":0,"hashAlgorithm":"sha256",
+            \\"path":"a.winmd","fileSize":10,"sha256":"00","recordCount":0,"module":{s},"tables":[]}}],
+            \\"totals":{{"records":0,"byTable":[]}}}}
+        , .{c.module});
+        var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+        defer arena_state.deinit();
+        const arena = arena_state.allocator();
+        try std.testing.expectError(error.InvalidIr, parseManifest(arena, json));
+    }
 }
 
 // ---------------------------------------------------------------------------
