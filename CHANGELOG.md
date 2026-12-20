@@ -152,6 +152,15 @@ version yet.
   maintainers" as a fallback, because no repository setting provides that.
 - Both READMEs state that this is a community project with no relationship to
   Microsoft, so the package name cannot be read as an official one.
+- The ABI oracle finds the installed Windows SDK by itself, because the
+  GNU-compatible headers bundled with Zig declare far fewer types than the
+  real SDK does. Its header set was widened to the headers that carry the
+  records `windows.h` does not pull in, which raises the measured coverage of
+  the architecture-level facts from 16.2% to 21.5%.
+- The ABI oracle splits a header list on commas. PowerShell passes
+  `-Header a.h,b.h` as a single string when a script is run with `-File`, so a
+  caller that passed several headers got one header with a comma in its name
+  and the check covered far less than it appeared to.
 - **The IR loader no longer keeps process-wide state.** The loaded bundle, the
   allocator and the validation arena used to live in module-level variables, which
   made the loader single-shot and made a second load reinterpret the first bundle's
