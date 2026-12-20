@@ -191,9 +191,27 @@ pub const RecordLayout = struct {
     is_union: bool,
 };
 
-/// Depth guard for the recursive type walk. A type nested deeper than this is
-/// not modelled precisely; the caller records a failure instead of guessing.
+/// Depth guard for the recursive type walk.
+///
+/// The deepest record in the pinned metadata nests 36 levels
+/// (`Windows.Win32.Storage.Nvme.NVME_COMMAND`), so the limit is close enough
+/// that a silent fallback would be a real risk rather than a theoretical one.
+/// The walk therefore reports a failure instead of guessing: a guessed layout
+/// would be asserted by the comptime assertions as if it were true, and the
+/// assertions only prove that the generator agrees with itself.
 pub const max_depth: u32 = 40;
+
+/// Record that the layout walk gave up on a deeply nested type.
+///
+/// A guessed alignment or size would be written into the generated tree as a
+/// comptime assertion, and that assertion only proves that the generator
+/// agrees with itself. Reporting the failure instead turns a wrong layout
+/// into a generation error, which is the project's standing rule: never emit
+/// a plausible-looking declaration when the model does not know the answer.
+fn noteDepthExceeded(db: *lower.Db) void {
+    db.failures += 1;
+    db.diag.print(db.arena, "error: type nesting exceeds the layout model's depth limit of {d}; the layout would be a guess\n", .{max_depth}) catch {};
+}
 
 /// Alignment of a type as the Zig compiler would lay it out.
 ///
@@ -220,7 +238,10 @@ pub fn naturalAlignAt(db: *lower.Db, t_in: *const ir.Type, pointer_bytes: u32, d
 
 fn naturalAlignImpl(db: *lower.Db, t_in: *const ir.Type, depth: u32) u32 {
     const ptr_align = db.pointer_bytes;
-    if (depth > max_depth) return ptr_align;
+    if (depth > max_depth) {
+        noteDepthExceeded(db);
+        return ptr_align;
+    }
     const t = ir.unwrapModified(t_in);
     switch (t.*) {
         .primitive => |p| return switch (std.enums.fromInt(ir.Prim, p.code) orelse return ptr_align) {
@@ -276,7 +297,10 @@ fn naturalAlignImpl(db: *lower.Db, t_in: *const ir.Type, depth: u32) u32 {
 /// Predicted size of a type in bytes.
 pub fn naturalSize(db: *lower.Db, t_in: *const ir.Type, depth: u32) u32 {
     const ptr_align = db.pointer_bytes;
-    if (depth > max_depth) return ptr_align;
+    if (depth > max_depth) {
+        noteDepthExceeded(db);
+        return ptr_align;
+    }
     const t = ir.unwrapModified(t_in);
     switch (t.*) {
         .primitive => |p| return switch (std.enums.fromInt(ir.Prim, p.code) orelse return ptr_align) {
@@ -636,4 +660,42 @@ test "alignUp rounds to the requested alignment" {
     try std.testing.expectEqual(@as(u32, 8), alignUp(8, 8));
     try std.testing.expectEqual(@as(u32, 16), alignUp(9, 8));
     try std.testing.expectEqual(@as(u32, 7), alignUp(7, 1));
+}
+
+// The deepest record in the pinned metadata nests 36 levels, so the depth
+// limit is close enough that the fallback has to be a failure rather than a
+// guess. A guess would be written into the generated tree as a comptime
+// assertion, and that assertion only proves that the generator agrees with
+// itself.
+test "the layout walk reports a failure instead of guessing past the depth limit" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    var db = lower.Db{
+        .arena = arena,
+        .bundle = undefined,
+        .attrs = undefined,
+        .arch = &.{},
+        .kind = &.{},
+        .full = &.{},
+        .ns = &.{},
+        .short = &.{},
+        .emit_name = &.{},
+        .parent = &.{},
+        .top = &.{},
+        .children = &.{},
+    };
+    db.diag = .empty;
+
+    // A primitive type at the limit is fine: the walk stops before it has to
+    // look at any nested type.
+    const primitive = ir.prim(.i4);
+    _ = naturalAlign(&db, &primitive, max_depth);
+    try std.testing.expectEqual(@as(u32, 0), db.failures);
+
+    // One level past the limit is a failure.
+    _ = naturalAlign(&db, &primitive, max_depth + 1);
+    try std.testing.expectEqual(@as(u32, 1), db.failures);
+    try std.testing.expect(std.mem.indexOf(u8, db.diag.items, "nesting exceeds") != null);
 }
