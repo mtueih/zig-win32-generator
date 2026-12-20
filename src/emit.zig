@@ -22,6 +22,7 @@ pub const Options = struct {
     generation_report: ?[]const u8 = null,
     abi_manifest: ?[]const u8 = null,
     runtime_file: []const u8 = "runtime/zig.zig",
+    macros_file: []const u8 = "runtime/macros.zig",
 };
 
 pub const Stats = struct {
@@ -1221,6 +1222,9 @@ fn emitRoot(arena: std.mem.Allocator, io: std.Io, db: *lower.Db, opts: Options) 
         ww(&file, arena, "pub const {s} = @import(\"{s}\");\n", .{ nm, rel });
     }
     ww(&file, arena, "pub const zig = @import(\"zig.zig\");\n", .{});
+    // The macro helpers cover the SDK vocabulary that has no metadata
+    // representation, so they are reachable from the package root.
+    ww(&file, arena, "pub const macros = @import(\"macros.zig\");\n", .{});
 
     // Compile every namespace's layout assertions. The root module is the only
     // place that can import them: an assertion file already imports the
@@ -2134,6 +2138,10 @@ pub fn generate(arena: std.mem.Allocator, io: std.Io, db: *lower.Db, opts: Optio
     // Pure Zig library tree only: no build files, docs, license, or in-tree reports.
     const runtime = try std.Io.Dir.cwd().readFileAlloc(io, opts.runtime_file, arena, .unlimited);
     try writeOut(arena, io, staging.path, "src/zig.zig", runtime);
+    // The macro helpers are hand-written, like the runtime, and are copied
+    // next to it so a consumer can reach them through the same import.
+    const macros = try std.Io.Dir.cwd().readFileAlloc(io, opts.macros_file, arena, .unlimited);
+    try writeOut(arena, io, staging.path, "src/macros.zig", macros);
 
     // The reports describe the generated tree, so they are written only after
     // the tree is complete. They live outside the library tree and are

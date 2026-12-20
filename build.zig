@@ -64,9 +64,19 @@ pub fn build(b: *std.Build) void {
         }),
     });
     const run_runtime_tests = b.addRunArtifact(runtime_tests);
+    const macros_tests = b.addTest(.{
+        .name = "win32-macros-unit-tests",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("runtime/macros.zig"),
+            .target = b.graph.host,
+            .optimize = optimize,
+        }),
+    });
+    const run_macros_tests = b.addRunArtifact(macros_tests);
     const unit_step = b.step("unit", "Run source-level Zig unit tests");
     unit_step.dependOn(&run_unit_tests.step);
     unit_step.dependOn(&run_runtime_tests.step);
+    unit_step.dependOn(&run_macros_tests.step);
 
     const build_step = b.step("build", "Build the win32zig generator");
     build_step.dependOn(b.getInstallStep());
