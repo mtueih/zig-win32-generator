@@ -8,7 +8,14 @@
 
 const std = @import("std");
 
-pub const LoadError = error{InvalidIr};
+/// The failures the IR loader can report.
+///
+/// `InvalidIr` means the input is not a valid IR directory. `OutOfMemory`
+/// means the loader could not allocate. The two are separate because a
+/// caller that only sees "invalid IR" cannot tell a corrupt file from a
+/// machine that ran out of memory, and the two need different responses: a
+/// corrupt file is the input's fault, a full disk is not.
+pub const LoadError = error{ InvalidIr, OutOfMemory };
 
 /// The deepest nesting the IR parsers accept.
 ///
@@ -577,7 +584,7 @@ fn optStr(v: *const Value, where: []const u8) LoadError!?[]const u8 {
 fn scalarText(v: *const Value, where: []const u8, arena: std.mem.Allocator) LoadError![]const u8 {
     return switch (v.*) {
         .string => |s| s,
-        .integer => |i| std.fmt.allocPrint(arena, "{d}", .{i}) catch return error.InvalidIr,
+        .integer => |i| std.fmt.allocPrint(arena, "{d}", .{i}) catch return error.OutOfMemory,
         .number_string => |s| s,
         else => failAt(where, "expected string or integer", .{}),
     };
@@ -710,10 +717,10 @@ fn parseManifest(arena: std.mem.Allocator, bytes: []const u8) LoadError!Manifest
     }
 
     const raw_assemblies = asArray(try field(root, "assemblies", "manifest"), "manifest.assemblies") catch |err| return err;
-    const assemblies = arena.alloc(Assembly, raw_assemblies.len) catch return error.InvalidIr;
+    const assemblies = arena.alloc(Assembly, raw_assemblies.len) catch return error.OutOfMemory;
     var seen_identity: std.StringHashMapUnmanaged(void) = .{};
     for (raw_assemblies, 0..) |*av, i| {
-        const where = std.fmt.allocPrint(arena, "manifest.assemblies[{d}]", .{i}) catch return error.InvalidIr;
+        const where = std.fmt.allocPrint(arena, "manifest.assemblies[{d}]", .{i}) catch return error.OutOfMemory;
         const ao = asObject(av, where) catch |err| return err;
         checkKeys(ao, &manifest_assembly_keys, where) catch |err| return err;
         requireKeys(ao, &manifest_assembly_keys, where) catch |err| return err;
@@ -722,7 +729,7 @@ fn parseManifest(arena: std.mem.Allocator, bytes: []const u8) LoadError!Manifest
         const identity = str(try field(ao, "identityKey", where), where) catch |err| return err;
         if (identity.len == 0) return failAt(where, "identityKey is empty", .{});
         if (seen_identity.contains(identity)) return failAt(where, "duplicate identityKey '{s}'", .{identity});
-        seen_identity.put(arena, identity, {}) catch return error.InvalidIr;
+        seen_identity.put(arena, identity, {}) catch return error.OutOfMemory;
 
         const module_v = field(ao, "module", where) catch |err| return err;
         const mo = asObject(module_v, where) catch |err| return err;
@@ -755,10 +762,10 @@ fn parseManifest(arena: std.mem.Allocator, bytes: []const u8) LoadError!Manifest
         if (mo.get("baseGenerationId")) |v| _ = optStr(&v, where) catch |err| return err;
 
         const raw_tables = asArray(try field(ao, "tables", where), where) catch |err| return err;
-        const tables = arena.alloc(TableInfo, raw_tables.len) catch return error.InvalidIr;
+        const tables = arena.alloc(TableInfo, raw_tables.len) catch return error.OutOfMemory;
         var seen_table: [max_table]bool = std.mem.zeroes([max_table]bool);
         for (raw_tables, 0..) |*tv, ti| {
-            const tw = std.fmt.allocPrint(arena, "{s}.tables[{d}]", .{ where, ti }) catch return error.InvalidIr;
+            const tw = std.fmt.allocPrint(arena, "{s}.tables[{d}]", .{ where, ti }) catch return error.OutOfMemory;
             const to = asObject(tv, tw) catch |err| return err;
             checkKeys(to, &manifest_table_keys, tw) catch |err| return err;
             requireKeys(to, &manifest_table_keys, tw) catch |err| return err;
@@ -794,7 +801,7 @@ fn parseManifest(arena: std.mem.Allocator, bytes: []const u8) LoadError!Manifest
     const by_table = asArray(try field(totals, "byTable", "manifest.totals"), "manifest.totals.byTable") catch |err| return err;
     var totals_sum: u64 = 0;
     for (by_table, 0..) |*tv, ti| {
-        const tw = std.fmt.allocPrint(arena, "manifest.totals.byTable[{d}]", .{ti}) catch return error.InvalidIr;
+        const tw = std.fmt.allocPrint(arena, "manifest.totals.byTable[{d}]", .{ti}) catch return error.OutOfMemory;
         const to = asObject(tv, tw) catch |err| return err;
         checkKeys(to, &manifest_totals_table_keys, tw) catch |err| return err;
         requireKeys(to, &manifest_totals_table_keys, tw) catch |err| return err;
@@ -1029,7 +1036,7 @@ fn validateHandle(v: *const Value, where: []const u8, assembly: u32, ctx: *const
 fn validateHandleArray(v: *const Value, where: []const u8, assembly: u32, ctx: *const LoadCtx) LoadError!void {
     const items = asArray(v, where) catch |err| return err;
     for (items, 0..) |*iv, i| {
-        const iw = std.fmt.allocPrint(ctx.arena, "{s}[{d}]", .{ where, i }) catch return error.InvalidIr;
+        const iw = std.fmt.allocPrint(ctx.arena, "{s}[{d}]", .{ where, i }) catch return error.OutOfMemory;
         validateHandle(iv, iw, assembly, ctx) catch |err| return err;
     }
 }
@@ -1088,7 +1095,7 @@ fn validateRange(
 fn validateStringArray(v: *const Value, where: []const u8) LoadError!void {
     const items = asArray(v, where) catch |err| return err;
     for (items, 0..) |*iv, i| {
-        const iw = std.fmt.allocPrint(std.heap.page_allocator, "{s}[{d}]", .{ where, i }) catch return error.InvalidIr;
+        const iw = std.fmt.allocPrint(std.heap.page_allocator, "{s}[{d}]", .{ where, i }) catch return error.OutOfMemory;
         _ = str(iv, iw) catch |err| return err;
     }
 }
@@ -1110,7 +1117,7 @@ fn validateRecordKind(kind: Kind, o: *const ObjectMap, where: []const u8, assemb
     }
     for (keys) |key| {
         const v = o.getPtr(key) orelse continue;
-        const kw = std.fmt.allocPrint(ctx.arena, "{s}.{s}", .{ where, key }) catch return error.InvalidIr;
+        const kw = std.fmt.allocPrint(ctx.arena, "{s}.{s}", .{ where, key }) catch return error.OutOfMemory;
         const is_handle = std.mem.eql(u8, key, "parent") or std.mem.eql(u8, key, "constructor") or
             std.mem.eql(u8, key, "resolutionScope") or std.mem.eql(u8, key, "baseType") or
             std.mem.eql(u8, key, "implementation") or std.mem.eql(u8, key, "interface") or
@@ -1139,7 +1146,7 @@ fn validateRecordKind(kind: Kind, o: *const ObjectMap, where: []const u8, assemb
             if (std.mem.eql(u8, key, "arguments") and kind == .MethodSpec) {
                 const args = asArray(v, kw) catch |err| return err;
                 for (args, 0..) |*av, ai| {
-                    const aw = std.fmt.allocPrint(ctx.arena, "{s}[{d}]", .{ kw, ai }) catch return error.InvalidIr;
+                    const aw = std.fmt.allocPrint(ctx.arena, "{s}[{d}]", .{ kw, ai }) catch return error.OutOfMemory;
                     _ = parseType(av, aw, assembly, ctx, 0) catch |err| return err;
                 }
             } else validateHandleArray(v, kw, assembly, ctx) catch |err| return err;
@@ -1168,7 +1175,7 @@ fn validateRecordKind(kind: Kind, o: *const ObjectMap, where: []const u8, assemb
                 requireKeys(cao, &.{ "fixedArguments", "namedArguments" }, kw) catch |err| return err;
                 const fixed = asArray(try field(cao, "fixedArguments", kw), kw) catch |err| return err;
                 for (fixed, 0..) |*fv, fi| {
-                    const fw = std.fmt.allocPrint(ctx.arena, "{s}.fixedArguments[{d}]", .{ kw, fi }) catch return error.InvalidIr;
+                    const fw = std.fmt.allocPrint(ctx.arena, "{s}.fixedArguments[{d}]", .{ kw, fi }) catch return error.OutOfMemory;
                     const fo = asObject(fv, fw) catch |err| return err;
                     checkKeys(fo, &.{ "type", "value" }, fw) catch |err| return err;
                     requireKeys(fo, &.{ "type", "value" }, fw) catch |err| return err;
@@ -1177,7 +1184,7 @@ fn validateRecordKind(kind: Kind, o: *const ObjectMap, where: []const u8, assemb
                 }
                 const named = asArray(try field(cao, "namedArguments", kw), kw) catch |err| return err;
                 for (named, 0..) |*nv, ni| {
-                    const nw = std.fmt.allocPrint(ctx.arena, "{s}.namedArguments[{d}]", .{ kw, ni }) catch return error.InvalidIr;
+                    const nw = std.fmt.allocPrint(ctx.arena, "{s}.namedArguments[{d}]", .{ kw, ni }) catch return error.OutOfMemory;
                     const no = asObject(nv, nw) catch |err| return err;
                     checkKeys(no, &.{ "kind", "name", "type", "value" }, nw) catch |err| return err;
                     requireKeys(no, &.{ "kind", "name", "type", "value" }, nw) catch |err| return err;
@@ -1200,7 +1207,7 @@ fn validateRecordKind(kind: Kind, o: *const ObjectMap, where: []const u8, assemb
                     checkKeys(acc, &.{ "adder", "remover", "raiser", "others", "getter", "setter" }, kw) catch |err| return err;
                     var ait = acc.iterator();
                     while (ait.next()) |e| {
-                        const aw = std.fmt.allocPrint(ctx.arena, "{s}.{s}", .{ kw, e.key_ptr.* }) catch return error.InvalidIr;
+                        const aw = std.fmt.allocPrint(ctx.arena, "{s}.{s}", .{ kw, e.key_ptr.* }) catch return error.OutOfMemory;
                         if (std.mem.eql(u8, e.key_ptr.*, "others")) {
                             validateHandleArray(e.value_ptr, aw, assembly, ctx) catch |err| return err;
                         } else validateHandle(e.value_ptr, aw, assembly, ctx) catch |err| return err;
@@ -1213,7 +1220,7 @@ fn validateRecordKind(kind: Kind, o: *const ObjectMap, where: []const u8, assemb
         if (std.mem.eql(u8, key, "locals")) {
             const items = asArray(v, kw) catch |err| return err;
             for (items, 0..) |*lv, li| {
-                const lw = std.fmt.allocPrint(ctx.arena, "{s}[{d}]", .{ kw, li }) catch return error.InvalidIr;
+                const lw = std.fmt.allocPrint(ctx.arena, "{s}[{d}]", .{ kw, li }) catch return error.OutOfMemory;
                 _ = parseType(lv, lw, assembly, ctx, 0) catch |err| return err;
             }
             continue;
@@ -1256,7 +1263,7 @@ fn parseRecord(arena: std.mem.Allocator, v: *const Value, ctx: *const LoadCtx) L
     if (rid == 0) return failAt(where, "rid must be non-zero", .{});
     if (rid > ctx.declared[assembly][table]) return failAt(where, "rid {d} exceeds emitted rows {d}", .{ rid, ctx.declared[assembly][table] });
 
-    const rec_where = std.fmt.allocPrint(arena, "records[{s}#{d}.{d}]", .{ kind_name, assembly, rid }) catch return error.InvalidIr;
+    const rec_where = std.fmt.allocPrint(arena, "records[{s}#{d}.{d}]", .{ kind_name, assembly, rid }) catch return error.OutOfMemory;
     validateRecordKind(kind, o, rec_where, assembly, ctx) catch |err| return err;
     return .{
         .kind = kind,
@@ -1297,7 +1304,7 @@ fn parseModifier(v: *const Value, where: []const u8, assembly: u32, ctx: *const 
     if (ctx.format_version == 1) {
         try validateHandle(v, where, assembly, ctx);
         const h = parseHandleUnchecked(v, assembly);
-        const out = ctx.arena.create(Type) catch return error.InvalidIr;
+        const out = ctx.arena.create(Type) catch return error.OutOfMemory;
         const named: Named = .{ .handle = h, .raw_type_kind = "0" };
         out.* = switch (h.table) {
             @intFromEnum(Table.TypeDef) => .{ .typedef = named },
@@ -1320,7 +1327,7 @@ fn parseType(v: *const Value, where: []const u8, assembly: u32, ctx: *const Load
     checkKeys(o, typeKeys(tag), where) catch |err| return err;
     for (typeKeys(tag)) |key| _ = field(o, key, where) catch |err| return err;
 
-    const out = ctx.arena.create(Type) catch return error.InvalidIr;
+    const out = ctx.arena.create(Type) catch return error.OutOfMemory;
     switch (tag) {
         .primitive => {
             const code = u32Field(o, "code", where) catch |err| return err;
@@ -1341,7 +1348,7 @@ fn parseType(v: *const Value, where: []const u8, assembly: u32, ctx: *const Load
             if (h.table != expected) return failAt(where, "named type handle table {d}, expected {d}", .{ h.table, expected });
             const raw = u32Field(o, "rawTypeKind", where) catch |err| return err;
             if (raw != 0 and raw != 17 and raw != 18) return failAt(where, "rawTypeKind must be 0, 17 or 18", .{});
-            const raw_text = std.fmt.allocPrint(ctx.arena, "{d}", .{raw}) catch return error.InvalidIr;
+            const raw_text = std.fmt.allocPrint(ctx.arena, "{d}", .{raw}) catch return error.OutOfMemory;
             const n: Named = .{ .handle = h, .raw_type_kind = raw_text };
             out.* = switch (tag) {
                 .typedef => .{ .typedef = n },
@@ -1372,7 +1379,7 @@ fn parseType(v: *const Value, where: []const u8, assembly: u32, ctx: *const Load
             const rank = u32Field(o, "rank", where) catch |err| return err;
             const sizes_v = asArray(try field(o, "sizes", where), where) catch |err| return err;
             const lowers_v = asArray(try field(o, "lowerBounds", where), where) catch |err| return err;
-            const sizes = ctx.arena.alloc(u32, sizes_v.len) catch return error.InvalidIr;
+            const sizes = ctx.arena.alloc(u32, sizes_v.len) catch return error.OutOfMemory;
             if (rank == 0 or rank > 32) return failAt(where, "array rank {d} outside 1..32", .{rank});
             if (sizes_v.len > rank or lowers_v.len > rank) return failAt(where, "array sizes/lowerBounds exceed rank {d}", .{rank});
             for (sizes_v, 0..) |*sv, i| {
@@ -1380,14 +1387,14 @@ fn parseType(v: *const Value, where: []const u8, assembly: u32, ctx: *const Load
                 if (size > std.math.maxInt(u32)) return failAt(where, "array size exceeds u32", .{});
                 sizes[i] = @intCast(size);
             }
-            const lowers = ctx.arena.alloc(i64, lowers_v.len) catch return error.InvalidIr;
+            const lowers = ctx.arena.alloc(i64, lowers_v.len) catch return error.OutOfMemory;
             for (lowers_v, 0..) |*lv, i| lowers[i] = readI64(lv, where) catch |err| return err;
             out.* = .{ .array = .{ .element = child, .rank = @intCast(rank), .sizes = sizes, .lower_bounds = lowers } };
         },
         .genericInst => {
             const generic = parseType(try field(o, "generic", where), where, assembly, ctx, depth + 1) catch |err| return err;
             const args_v = asArray(try field(o, "arguments", where), where) catch |err| return err;
-            const args = ctx.arena.alloc(*Type, args_v.len) catch return error.InvalidIr;
+            const args = ctx.arena.alloc(*Type, args_v.len) catch return error.OutOfMemory;
             for (args_v, 0..) |*av, i| args[i] = parseType(av, where, assembly, ctx, depth + 1) catch |err| return err;
             out.* = .{ .genericInst = .{ .generic = generic, .arguments = args } };
         },
@@ -1501,7 +1508,7 @@ fn parseMethodSig(v: *const Value, where: []const u8, assembly: u32, ctx: *const
     const rp_count = u32Field(o, "requiredParameterCount", where) catch |err| return err;
     const ret = parseType(try field(o, "returnType", where), where, assembly, ctx, depth + 1) catch |err| return err;
     const params_v = asArray(try field(o, "parameterTypes", where), where) catch |err| return err;
-    const params = ctx.arena.alloc(*Type, params_v.len) catch return error.InvalidIr;
+    const params = ctx.arena.alloc(*Type, params_v.len) catch return error.OutOfMemory;
     for (params_v, 0..) |*pv, i| params[i] = parseType(pv, where, assembly, ctx, depth + 1) catch |err| return err;
     return .{
         .header = @intCast(header),
@@ -1580,7 +1587,7 @@ fn parseValue(v: *const Value, where: []const u8, assembly: u32, ctx: *const Loa
     const tag = valueTagFromName(tag_name) orelse return failAt(where, "unknown CAValue tag '{s}'", .{tag_name});
     checkKeys(o, valueKeys(tag), where) catch |err| return err;
     const arena = ctx.arena;
-    const out = arena.create(ValueNode) catch return error.InvalidIr;
+    const out = arena.create(ValueNode) catch return error.OutOfMemory;
     out.* = .{ .tag = tag };
     switch (tag) {
         .boolean => out.boolean = (try field(o, "value", where)).*.bool,
@@ -1616,7 +1623,7 @@ fn parseValue(v: *const Value, where: []const u8, assembly: u32, ctx: *const Loa
         .array => {
             _ = parseType(try field(o, "elementType", where), where, assembly, ctx, 0) catch |err| return err;
             const items_v = asArray(try field(o, "items", where), where) catch |err| return err;
-            const items = arena.alloc(*ValueNode, items_v.len) catch return error.InvalidIr;
+            const items = arena.alloc(*ValueNode, items_v.len) catch return error.OutOfMemory;
             for (items_v, 0..) |*iv, i| items[i] = parseValue(iv, where, assembly, ctx, depth + 1) catch |err| return err;
             out.items = items;
         },
@@ -1724,7 +1731,7 @@ pub const Bundle = struct {
         handle: std.Io.Dir,
         label: []const u8,
     ) LoadError!Bundle {
-        const manifest_path = std.fmt.allocPrint(arena, "{s}/manifest.json", .{label}) catch return error.InvalidIr;
+        const manifest_path = std.fmt.allocPrint(arena, "{s}/manifest.json", .{label}) catch return error.OutOfMemory;
         const manifest_bytes = handle.readFileAlloc(io, "manifest.json", arena, .unlimited) catch |err| {
             return fail("cannot read '{s}': {s}", .{ manifest_path, @errorName(err) });
         };
@@ -1735,15 +1742,15 @@ pub const Bundle = struct {
                 return std.mem.lessThan(u8, a.identity_key, b.identity_key);
             }
         }.lessThan);
-        const source_to_bundle = arena.alloc(u32, manifest.assemblies.len) catch return error.InvalidIr;
+        const source_to_bundle = arena.alloc(u32, manifest.assemblies.len) catch return error.OutOfMemory;
         for (manifest.assemblies, 0..) |a, i| source_to_bundle[a.source_index] = @intCast(i);
 
-        const counts = arena.alloc([max_table]u32, manifest.assemblies.len) catch return error.InvalidIr;
-        const declared = arena.alloc([max_table]u32, manifest.assemblies.len) catch return error.InvalidIr;
+        const counts = arena.alloc([max_table]u32, manifest.assemblies.len) catch return error.OutOfMemory;
+        const declared = arena.alloc([max_table]u32, manifest.assemblies.len) catch return error.OutOfMemory;
         for (manifest.assemblies) |a| declared[a.source_index] = a.counts;
         for (counts) |*c| c.* = std.mem.zeroes([max_table]u32);
 
-        const records_path = std.fmt.allocPrint(arena, "{s}/{s}", .{ label, manifest.records_file }) catch return error.InvalidIr;
+        const records_path = std.fmt.allocPrint(arena, "{s}/{s}", .{ label, manifest.records_file }) catch return error.OutOfMemory;
         const bytes = handle.readFileAlloc(io, manifest.records_file, arena, .unlimited) catch |err| {
             return fail("cannot read '{s}': {s}", .{ records_path, @errorName(err) });
         };
@@ -1755,7 +1762,7 @@ pub const Bundle = struct {
             .format_version = manifest.format_version,
             .parse_ctx = undefined,
         };
-        const parse_ctx = arena.create(ParseCtx) catch return error.InvalidIr;
+        const parse_ctx = arena.create(ParseCtx) catch return error.OutOfMemory;
         parse_ctx.* = .{ .arena = arena, .format_version = manifest.format_version };
         ctx.parse_ctx = parse_ctx;
         var lines = std.mem.splitScalar(u8, bytes, '\n');
@@ -1769,23 +1776,23 @@ pub const Bundle = struct {
                 if (lines.peek() == null) break;
                 return fail("records.jsonl line {d} is blank", .{line_no});
             }
-            const where = std.fmt.allocPrint(arena, "records.jsonl:{d}", .{line_no}) catch return error.InvalidIr;
+            const where = std.fmt.allocPrint(arena, "records.jsonl:{d}", .{line_no}) catch return error.OutOfMemory;
             const parsed = std.json.parseFromSliceLeaky(Value, arena, line, .{ .allocate = .alloc_always, .parse_numbers = true }) catch {
                 return fail("{s}: invalid JSON", .{where});
             };
             // Keep the root Value in the arena: Value.object is an inline union
             // member, so a pointer to a stack copy would dangle after this line.
-            const stable = arena.create(Value) catch return error.InvalidIr;
+            const stable = arena.create(Value) catch return error.OutOfMemory;
             stable.* = parsed;
             const rec = parseRecord(arena, stable, &ctx) catch |err| return err;
             const key = orderKey(rec.assembly, rec.table, rec.rid);
             if (ctx.seen.contains(key)) return fail("{s}: duplicate RID assembly={d} table={d} rid={d}", .{ rec.where, rec.assembly, rec.table, rec.rid });
-            ctx.seen.put(arena, key, {}) catch return error.InvalidIr;
+            ctx.seen.put(arena, key, {}) catch return error.OutOfMemory;
             if (have_last and key < last_key) return fail("{s}: records are out of order", .{rec.where});
             last_key = key;
             have_last = true;
             ctx.counts[rec.assembly][rec.table] += 1;
-            ctx.records.append(arena, rec) catch return error.InvalidIr;
+            ctx.records.append(arena, rec) catch return error.OutOfMemory;
         }
 
         if (ctx.records.items.len != manifest.total_records) return fail("expected {d} records, found {d}", .{ manifest.total_records, ctx.records.items.len });
@@ -1800,26 +1807,26 @@ pub const Bundle = struct {
             if (total != a.record_count) return fail("assembly '{s}': recordCount {d} does not match records", .{ a.name, a.record_count });
         }
 
-        const records = ctx.records.toOwnedSlice(arena) catch return error.InvalidIr;
+        const records = ctx.records.toOwnedSlice(arena) catch return error.OutOfMemory;
         var bundle: Bundle = .{
             .arena = arena,
             .manifest = &manifest,
             .assemblies = manifest.assemblies,
             .records = records,
             .source_to_bundle = source_to_bundle,
-            .bases = arena.alloc([]u32, manifest.assemblies.len) catch return error.InvalidIr,
+            .bases = arena.alloc([]u32, manifest.assemblies.len) catch return error.OutOfMemory,
             .rows = undefined,
             .method_owner = &.{},
             .parse_ctx = parse_ctx,
         };
         for (bundle.bases, 0..) |*base, a| {
-            base.* = arena.alloc(u32, max_table) catch return error.InvalidIr;
+            base.* = arena.alloc(u32, max_table) catch return error.OutOfMemory;
             @memset(base.*, 0);
             if (a > 0) {
                 for (0..max_table) |t| base.*[t] = bundle.bases[a - 1][t] + bundle.assemblies[a - 1].counts[t];
             }
         }
-        for (0..max_table) |t| bundle.rows[t] = arena.alloc(?*const Record, bundle.countByTableId(@intCast(t))) catch return error.InvalidIr;
+        for (0..max_table) |t| bundle.rows[t] = arena.alloc(?*const Record, bundle.countByTableId(@intCast(t))) catch return error.OutOfMemory;
         for (0..max_table) |t| @memset(bundle.rows[t], null);
         for (records) |*rec| {
             const gid = bundle.global(rec.table, rec.assembly, rec.rid);
@@ -1834,7 +1841,7 @@ pub const Bundle = struct {
 
     fn buildMethodOwners(self: *Bundle) LoadError!void {
         const n = self.count(.MethodDef);
-        const owners = self.arena.alloc(u32, n) catch return error.InvalidIr;
+        const owners = self.arena.alloc(u32, n) catch return error.OutOfMemory;
         @memset(owners, std.math.maxInt(u32));
         for (self.records) |*td| {
             if (td.kind != .TypeDef) continue;
@@ -1973,13 +1980,13 @@ pub fn isConstModifier(self: *const Bundle, h: Handle) bool {
             const named_v = value_o.getPtr("namedArguments") orelse continue;
             const fixed_items = fixed_v.array.items;
             const named_items = named_v.array.items;
-            const fixed = arena.alloc(AttrValue, fixed_items.len) catch return error.InvalidIr;
+            const fixed = arena.alloc(AttrValue, fixed_items.len) catch return error.OutOfMemory;
             for (fixed_items, 0..) |*fv, i| {
                 const fo = &fv.object;
                 const declared = parseTypeUnchecked(fo.getPtr("type").?, r.assembly, parse_ctx);
                 fixed[i] = self.attrValue(fo.getPtr("value").?, declared, parse_ctx);
             }
-            const named = arena.alloc(NamedArg, named_items.len) catch return error.InvalidIr;
+            const named = arena.alloc(NamedArg, named_items.len) catch return error.OutOfMemory;
             for (named_items, 0..) |*nv, i| {
                 const no = &nv.object;
                 const declared = parseTypeUnchecked(no.getPtr("type").?, r.assembly, parse_ctx);
@@ -1994,9 +2001,9 @@ pub fn isConstModifier(self: *const Bundle, h: Handle) bool {
                 continue;
             };
             const key = parentKey(parent.table, parent_global);
-            const gop = map.map.getOrPut(arena, key) catch return error.InvalidIr;
+            const gop = map.map.getOrPut(arena, key) catch return error.OutOfMemory;
             if (!gop.found_existing) gop.value_ptr.* = .empty;
-            gop.value_ptr.append(arena, .{ .ns = owner.ns, .simple = simple, .fixed = fixed, .named = named }) catch return error.InvalidIr;
+            gop.value_ptr.append(arena, .{ .ns = owner.ns, .simple = simple, .fixed = fixed, .named = named }) catch return error.OutOfMemory;
         }
         return map;
     }
@@ -2416,7 +2423,7 @@ fn validateRecordJson(
     const value = std.json.parseFromSliceLeaky(Value, arena, json, .{
         .allocate = .alloc_always,
         .parse_numbers = true,
-    }) catch return error.InvalidIr;
+    }) catch return error.OutOfMemory;
     const stable = try arena.create(Value);
     stable.* = value;
 

@@ -68,8 +68,13 @@ pub fn main(init: std.process.Init.Minimal) !void {
     }
 
     const bundle = ir.Bundle.load(arena, io, ir_dir.?) catch |err| {
-        std.debug.print("win32zig: failed to load IR: {s}\n", .{@errorName(err)});
-        std.process.exit(1);
+        switch (err) {
+            error.OutOfMemory => oom.fail(),
+            error.InvalidIr => {
+                std.debug.print("win32zig: failed to load IR: {s}\n", .{@errorName(err)});
+                std.process.exit(1);
+            },
+        }
     };
     const attrs = try bundle.buildAttrs();
     var db = try lower.Db.build(arena, &bundle, attrs);
