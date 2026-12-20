@@ -115,6 +115,9 @@ package 的 `build.zig` 会强制校验**精确**的 Zig 版本：它从 `win32-
 ## 4. 验证
 
 ```powershell
+# 生成器自身的源码级单元测试
+zig build unit
+
 # 快速：生成、ABI 交叉校验、运行时冒烟测试（x86_64 Windows）
 pwsh -NoProfile -File tools/Invoke-Tests.ps1 -Quick
 
@@ -132,9 +135,13 @@ pwsh -NoProfile -File tools/tests/Test-IrSchema.ps1
 pwsh -NoProfile -File tools/tests/Test-PackageZigPin.ps1
 ```
 
-等价 Zig build 步骤：`zig build test`（`-Quick`）、`zig build check`（默认）、`zig build verify`（`-Determinism`）。
+等价 Zig build 步骤：`zig build unit`（生成器单元测试）、`zig build test`（`-Quick`）、`zig build check`（默认）、`zig build verify`（`-Determinism`）。
 
 以上测试全部在 `verify` 工作流中执行，因此 `verify` 检查变绿即表示它们在该提交上全部通过。
+
+`tools/Invoke-Tests.ps1` 会先运行 `zig build unit`，因此生成器自身的测试
+（包括 IR 加载器的负例）在流水线生成任何内容之前就已校验。`src/unit_tests.zig`
+汇总了全部生成器模块，因为 Zig 只从根源文件可达的导入中发现测试。
 
 ### ABI oracle 覆盖范围
 

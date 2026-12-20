@@ -51,6 +51,18 @@ version yet.
   table, ranges whose start plus count overflows, a non-empty range that starts at
   zero, an unknown signature kind, an out-of-range char code, and a handle that
   points past the declared rows.
+- `zig build unit`, a build step that runs the generator's own source-level Zig
+  unit tests. `src/unit_tests.zig` aggregates every generator module so that
+  Zig's test discovery reaches the tests in all of them; the runtime has its own
+  root module because Zig does not allow `../` imports outside a module's source
+  directory. Every verification tier now runs these tests first, through
+  `tools/Invoke-Tests.ps1`.
+- A depth limit for IR value nodes. A value can nest as deeply as a type,
+  because `enum`, `boxed` and `array` values each hold another value, and the
+  value parser had no limit where the type and method-signature parsers had
+  one. A corrupt or hostile IR file therefore exhausted the stack instead of
+  being rejected. The limit is shared by the strict parser, the unchecked
+  parser, and the attribute flattening walk, and a regression test pins it.
 
 ### Changed
 
@@ -101,6 +113,28 @@ version yet.
 - `LICENSE` names "zig-win32-generator contributors" as the copyright holder.
 
 ### Fixed
+
+- **The generator's own Zig unit tests were never executed.** The 21 test
+  blocks in `src/` and `runtime/` ran only when a developer typed
+  `zig test src/main.zig` by hand, and that command discovered *zero* tests,
+  because Zig only finds tests through imports reachable from the root file.
+  The `verify` workflow therefore never checked the IR loader's negative
+  cases. They now run in `zig build unit`, which every verification tier and
+  CI execute.
+- **The exporter's real-metadata integration test was silently skipped in CI.**
+  `WinmdExporter --self-test` includes a byte-level determinism check over the
+  full 940,908-record export, but it requires `zig-out/winmd/assemblies.json`,
+  which the verification pipeline generates. Every workflow ran the self-test
+  *before* that pipeline, so the test reported "skipped" and passed. The
+  self-test now runs after the pipeline in `verify` and in both update
+  workflows, and the CI governance check asserts that ordering.
+- **The dependency-update workflows ignored the pinned .NET SDK.** Both used a
+  floating `10.0.x` while `lock.json` pins `10.0.405` and the `verify` workflow
+  uses the pinned value, so a candidate metadata upgrade could be verified
+  against a different compiler than the project claims to pin. Both now
+  install the locked version, and the governance check rejects a floating one.
+- `AttrValue.asInt` no longer panics on a `uint` attribute above
+  `maxInt(i64)`; the value is truncated to its bit pattern instead.
 
 - **The calling convention of exported functions was read from the wrong bits.**
   `ImplMap.attributes` is a `MethodImportAttributes` value whose calling

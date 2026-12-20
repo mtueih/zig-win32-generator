@@ -123,6 +123,9 @@ a panic trace.
 ## 4. Verification
 
 ```powershell
+# Source-level unit tests of the generator itself
+zig build unit
+
 # Quick: generation, ABI cross-check, runtime smoke tests (x86_64 Windows)
 pwsh -NoProfile -File tools/Invoke-Tests.ps1 -Quick
 
@@ -140,10 +143,16 @@ pwsh -NoProfile -File tools/tests/Test-IrSchema.ps1
 pwsh -NoProfile -File tools/tests/Test-PackageZigPin.ps1
 ```
 
-Equivalent Zig build steps: `zig build test` (`-Quick`), `zig build check` (default), `zig build verify` (`-Determinism`).
+Equivalent Zig build steps: `zig build unit` (generator unit tests), `zig build test` (`-Quick`), `zig build check` (default), `zig build verify` (`-Determinism`).
 
 Every one of these runs in the `verify` workflow, so a green `verify` check means
 all of them passed on that commit.
+
+`tools/Invoke-Tests.ps1` runs `zig build unit` first, so the generator's own
+tests — including the IR loader's negative cases — are checked before the
+pipeline generates anything. `src/unit_tests.zig` aggregates every generator
+module because Zig only discovers tests through imports reachable from the root
+source file.
 
 ### Layout self-verification
 

@@ -73,6 +73,19 @@ dotnet run --project exporter/WinmdExporter -c Release -- --self-test
 
 ### Verification
 
+The generator's own source-level unit tests run first, in every tier:
+
+```powershell
+zig build unit
+```
+
+They live next to the code they cover. `src/unit_tests.zig` references every
+generator module, because Zig discovers tests only through imports that are
+reachable from the root source file — a test in an unimported module is
+invisible to `zig test`. The runtime has its own root module for the same
+reason. **A new test belongs in the module it covers, not in a separate
+file**, and `zig build unit` must stay wired into the verification suite.
+
 `tools/Invoke-Tests.ps1` has three levels:
 
 | Command | What it runs |
@@ -81,7 +94,8 @@ dotnet run --project exporter/WinmdExporter -c Release -- --self-test
 | `pwsh -NoProfile -File tools/Invoke-Tests.ps1` | The above **plus** the all-namespace compile check for x86, x86_64, and aarch64. |
 | `pwsh -NoProfile -File tools/Invoke-Tests.ps1 -Determinism` | The above **plus** a second library and package tree generated from the same IR and compared file by file. |
 
-Equivalent Zig build steps: `zig build test` (`-Quick`), `zig build check` (default),
+Equivalent Zig build steps: `zig build unit` (generator unit tests),
+`zig build test` (`-Quick`), `zig build check` (default),
 `zig build verify` (`-Determinism`).
 
 ### Tool-level tests
