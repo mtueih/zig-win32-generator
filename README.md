@@ -42,8 +42,15 @@ A **library** is a tree containing only `src`; a **package** is that library plu
 | `src/emit.zig` | Emits declarations, reports, and ABI-aware API inventory. |
 | `src/oom.zig` | The single out-of-memory exit path. |
 | `runtime/zig.zig` | Hand-written helpers: `HRESULT`, `COLORREF`, strict GUID parsing. |
+| `runtime/macros.zig` | Hand-written built-ins the metadata cannot express: `SUCCEEDED`, `MAKEINTRESOURCE`, `FIELD_OFFSET`, and the rest of the SDK's macro vocabulary. |
 
 `exporter/WinmdExporter` writes IR v2 (`manifest.json` + `records.jsonl`). v2 adds `schemaVersion`/`formatVersion`, full named identity for custom modifiers, and `systemType`; v1 is accepted for compatibility with strict shape checks. See [exporter/README.md](exporter/README.md) for the schema.
+
+The generated package exposes two hand-written modules next to the generated
+tree: `win32.zig` (types and GUID parsing) and `win32.macros` (the SDK's macro
+vocabulary). A C macro has no metadata representation at all, so no generator
+can produce one; providing them means a caller does not have to re-derive
+`SUCCEEDED` or `MAKEINTRESOURCE` at every use site.
 
 ## 2. Requirements
 

@@ -79,8 +79,61 @@ package does not emit are listed explicitly as closed external projections in
 
 ## 4. Honest limits of the ABI evidence
 
-**The ABI evidence is a curated sample, not an exhaustive proof.** A passing
-`tools/Test-Abi.ps1` run does **not** mean every generated declaration is ABI-correct.
+There are two ABI oracles, and they prove different things.
+
+**The exhaustive oracle compares every generated record with the SDK headers.**
+The generator writes an ABI manifest that states the predicted size, alignment
+and field offset of every record on every architecture
+(`zig-out/reports/abi-manifest.json`), and `tools/Test-AbiExhaustive.ps1`
+compiles each of those facts as a C `_Static_assert` against the SDK headers.
+This is what found the `SLIST_ENTRY` and `MEMORY_BASIC_INFORMATION64`
+alignment defects that the curated sample had missed.
+
+**The curated oracle checks what the exhaustive oracle cannot express.** The
+exhaustive oracle compares a record's size, alignment and field offsets. It
+cannot express a synthetic C structure for an anonymous nested union, and it
+cannot compare a function's calling convention with the SDK's own macro. So
+`tools/Test-Abi.ps1` still checks those, together with the packing boundaries
+and the exported function signatures.
+
+A passing `tools/Test-AbiExhaustive.ps1` run means every record the SDK
+headers declare has been compared with them. It does **not** mean every
+generated declaration is ABI-correct: the function signatures are still
+covered by the curated sample, and the records the headers do not declare are
+covered by neither.
+
+### What the exhaustive oracle covers
+
+- the size and alignment of every record the SDK headers declare;
+- the offset of every field of those records;
+- per architecture, using the predictions for that architecture.
+
+Two outcomes stay apart, because conflating them would let a check that
+proves nothing look like a check that passes:
+
+- **a failed static assertion** is an ABI defect: the SDK disagrees with the
+  generated layout, and the run fails;
+- **a type the headers do not declare** is a coverage gap: the binding may
+  still be correct, but nothing here proves it.
+
+The report states the two counts separately:
+`zig-out/reports/abi-exhaustive.json` records `coveredTypeFacts`,
+`coveragePercent`, `gapTypeFacts`, `mismatches` and `gapReasons`. A
+`MinCoveragePercent` floor stops the check from quietly degrading into
+nothing.
+
+Records that differ for a reason the generator cannot fix are listed in
+`test/abi-known-divergences.json`, each with its reason — a version-gated SDK
+declaration, a flexible array member, a metadata projection difference, or a
+name that is not a type at all. An entry there is a decision, not a way to
+make a failure disappear: a fact that stops matching the list fails the
+check.
+
+## 5. What the curated oracle covers
+
+**The curated ABI evidence is a high-risk sample, not an exhaustive proof.** A
+passing `tools/Test-Abi.ps1` run does **not** mean every generated declaration
+is ABI-correct.
 
 What the oracle actually covers:
 
@@ -106,7 +159,7 @@ assertion inside the generated tree. A wrong prediction therefore becomes a
 compile-time failure in the generated package rather than a silent ABI bug, and it
 is caught by the all-namespace compile check.
 
-What it does **not** cover:
+What the curated oracle does **not** cover:
 
 - the full set of Win32 types and functions — the sample is deliberately high-risk and
   small;
@@ -120,7 +173,20 @@ The report states this explicitly: `scope` is `curated high-risk sample; not
 exhaustive`, and `uncovered` is a first-class field of the JSON report rather than a
 footnote.
 
-## 5. How to check compatibility yourself
+## 6. What neither oracle covers
+
+- **Function signatures beyond the curated sample.** The exhaustive oracle
+  compares record layouts; the calling convention and parameter projection
+  checks remain a sample.
+- **Records the SDK headers do not declare.** A binding for such a record is
+  not wrong, but no header proves it right.
+- **Macros.** A C macro has no metadata representation, so no oracle can
+  compare one. The hand-written `runtime/macros.zig` provides the common
+  ones with the SDK's own semantics.
+- **ARM64 variants of records that the pinned metadata does not declare**
+  (section 2).
+
+## 7. How to check compatibility yourself
 
 ```powershell
 # ABI cross-check with the default (Zig-bundled headers) oracle
@@ -133,6 +199,11 @@ pwsh -NoProfile -File tools/Test-Abi.ps1 -BindingsDir zig-out/package `
 # Restrict the check to specific targets
 pwsh -NoProfile -File tools/Test-Abi.ps1 -BindingsDir zig-out/package `
   -Targets x86_64-windows-gnu
+
+# The exhaustive oracle: every record against the SDK headers
+pwsh -NoProfile -File tools/Test-AbiExhaustive.ps1 `
+  -ManifestPath zig-out/reports/abi-manifest.json `
+  -SdkIncludeDir 'C:\Program Files (x86)\Windows Kits\10\Include\<sdk-version>'
 ```
 
 The default target list is `x86-windows-gnu`, `x86_64-windows-gnu`,

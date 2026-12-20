@@ -63,6 +63,34 @@ version yet.
   one. A corrupt or hostile IR file therefore exhausted the stack instead of
   being rejected. The limit is shared by the strict parser, the unchecked
   parser, and the attribute flattening walk, and a regression test pins it.
+- `runtime/macros.zig`, a hand-written module with the Win32 built-ins that
+  the metadata cannot express, because a C macro has no metadata
+  representation at all: `SUCCEEDED`, `FAILED`, `HRESULT_FROM_WIN32`,
+  `WIN32_FROM_HRESULT`, `MAKEINTRESOURCE`, `FIELD_OFFSET`, `SIZEOF`,
+  `LOWORD`, `HIWORD`, `LOBYTE`, `HIBYTE`, `SWORD`, the `S_OK` / `S_FALSE` /
+  `E_FAIL` family, and `INVALID_HANDLE_VALUE`. The spellings and semantics
+  follow the SDK headers exactly, and the module is reachable from the
+  package root as `win32.macros`.
+
+### Fixed
+
+- **Three records had the wrong alignment.** `SLIST_ENTRY`, `SLIST_HEADER` and
+  `MEMORY_BASIC_INFORMATION64` are `DECLSPEC_ALIGN(16)` in the SDK, and the
+  metadata carries no alignment for them, so the generated bindings had
+  alignment 8. An SLIST entry must be 16-byte aligned on Win64, which is why
+  the SDK declares a separate type for it instead of reusing
+  `SINGLE_LIST_ENTRY`. The audited alignment list now covers every record the
+  SDK declares with an explicit alignment.
+
+- The ABI oracle compared about 140 hand-picked facts with the SDK headers. A
+  curated sample cannot say anything about the other 18,000 records, and it
+  missed the alignment defects above. The generator now writes an ABI manifest
+  that states the predicted size, alignment and field offset of every record
+  on every architecture, and `tools/Test-AbiExhaustive.ps1` compiles each fact
+  as a C `_Static_assert` against the SDK headers. A failed static assertion is
+  an ABI defect; a type the headers do not declare is a coverage gap, and the
+  report states the two counts separately so a check that proves nothing
+  cannot look like a check that passes.
 
 ### Changed
 
