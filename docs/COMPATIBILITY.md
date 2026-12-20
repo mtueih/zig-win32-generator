@@ -108,6 +108,13 @@ covered by neither.
 - the offset of every field of those records;
 - per architecture, using the predictions for that architecture.
 
+The coverage is measured, not assumed. Against the Windows SDK 10.0.26100.0
+the check covers about 21% of the architecture-level facts, with zero
+mismatches. The rest are records the SDK headers do not declare under the
+names the metadata uses: internal metadata types, projection types with no C
+counterpart, and records behind feature gates the check does not enable. The
+report states the covered count, so a drop is visible.
+
 Two outcomes stay apart, because conflating them would let a check that
 proves nothing look like a check that passes:
 
@@ -180,6 +187,9 @@ footnote.
   checks remain a sample.
 - **Records the SDK headers do not declare.** A binding for such a record is
   not wrong, but no header proves it right.
+- **Function signatures.** The exhaustive oracle compares record layouts; the
+  calling convention and parameter projection checks remain a sample of about
+  four signatures, in `test/abi_dump.zig`.
 - **Macros.** A C macro has no metadata representation, so no oracle can
   compare one. The hand-written `runtime/macros.zig` provides the common
   ones with the SDK's own semantics.
