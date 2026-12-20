@@ -901,6 +901,61 @@ fn zigStringInner(arena: std.mem.Allocator, s: []const u8) []const u8 {
     return out.items;
 }
 
+/// Escape a string for a JSON document.
+///
+/// JSON has its own escape rules, and they are not Zig's. Zig writes a
+/// control character as `\xNN`, which JSON does not accept: JSON requires
+/// `\u00NN`. A name with a control character in it therefore produced a
+/// report file that no JSON parser could read.
+fn jsonStringInner(arena: std.mem.Allocator, s: []const u8) []const u8 {
+    var out: std.ArrayList(u8) = .empty;
+    for (s) |c| switch (c) {
+        '"' => out.appendSlice(arena, "\\\"") catch oom.fail(),
+        '\\' => out.appendSlice(arena, "\\\\") catch oom.fail(),
+        '\n' => out.appendSlice(arena, "\\n") catch oom.fail(),
+        '\r' => out.appendSlice(arena, "\\r") catch oom.fail(),
+        '\t' => out.appendSlice(arena, "\\t") catch oom.fail(),
+        '\x08' => out.appendSlice(arena, "\\b") catch oom.fail(),
+        '\x0c' => out.appendSlice(arena, "\\f") catch oom.fail(),
+        else => if (c < 0x20) {
+            // JSON has no short escape for the remaining control characters.
+            out.print(arena, "\\u{x:0>4}", .{c}) catch oom.fail();
+        } else {
+            out.append(arena, c) catch oom.fail();
+        },
+    };
+    return out.items;
+}
+
+// JSON has its own escape rules. Zig writes a control character as `\xNN`,
+// which JSON does not accept, so a report containing one was not a valid
+// JSON document.
+test "the JSON escaper produces valid JSON escapes" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    try std.testing.expectEqualStrings("\\\"", jsonStringInner(arena, "\""));
+    try std.testing.expectEqualStrings("\\\\", jsonStringInner(arena, "\\"));
+    try std.testing.expectEqualStrings("\\n", jsonStringInner(arena, "\n"));
+    try std.testing.expectEqualStrings("\\r", jsonStringInner(arena, "\r"));
+    try std.testing.expectEqualStrings("\\t", jsonStringInner(arena, "\t"));
+    try std.testing.expectEqualStrings("\\b", jsonStringInner(arena, "\x08"));
+    try std.testing.expectEqualStrings("\\f", jsonStringInner(arena, "\x0c"));
+    // The remaining control characters have no short escape in JSON.
+    try std.testing.expectEqualStrings("\\u0001", jsonStringInner(arena, "\x01"));
+    try std.testing.expectEqualStrings("\\u001f", jsonStringInner(arena, "\x1f"));
+    // A printable character is left alone.
+    try std.testing.expectEqualStrings("a", jsonStringInner(arena, "a"));
+
+    // The result has to parse back as the original string.
+    const escaped = jsonStringInner(arena, "a\"b\\c\nd\x01");
+    const document = try std.fmt.allocPrint(arena, "\"{s}\"", .{escaped});
+    const parsed = try std.json.parseFromSlice(std.json.Value, arena, document, .{});
+    defer parsed.deinit();
+    try std.testing.expectEqualStrings("a\"b\\c\nd\x01", parsed.value.string);
+}
+
 fn importLess(_: void, a: ImportEntry, b: ImportEntry) bool {
     return std.mem.lessThan(u8, a.name, b.name);
 }
@@ -1901,7 +1956,7 @@ fn makeVariants(db: *lower.Db, rows: []const u32, comptime kind: enum { type, fu
 }
 
 fn jsonString(arena: std.mem.Allocator, s: []const u8) []const u8 {
-    return std.fmt.allocPrint(arena, "\"{s}\"", .{zigStringInner(arena, s)}) catch oom.fail();
+    return std.fmt.allocPrint(arena, "\"{s}\"", .{jsonStringInner(arena, s)}) catch oom.fail();
 }
 
 fn buildApiDecls(db: *lower.Db) ![]ApiDecl {
