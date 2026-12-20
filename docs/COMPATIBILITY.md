@@ -72,6 +72,7 @@ verification in this repository:
 | **ARM64EC** | Not a supported target. The supported targets are x86, x86_64, and aarch64. |
 | **CHPE** (Compiled Hybrid Portable Executable) | Not a supported target and not modelled. |
 | **COM ergonomics** | The generator emits raw ABI signatures. COM array capacity checking exists in the runtime test only; no ergonomic wrappers are generated. |
+| **Bit-field members** | The metadata carries a bit-field's storage unit but not its individual fields. A record with bit-fields is generated with its storage units, so its **layout** is correct and the ABI oracle checks it, but the individual bits are not exposed as separate members. A caller reads them from the storage unit. 50 fields in the pinned metadata are affected. |
 
 A handful of external WinRT types that the Win32 metadata references but that this
 package does not emit are listed explicitly as closed external projections in

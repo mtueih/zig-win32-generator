@@ -1,5 +1,7 @@
 .zig-cache/
 .zig-cache*/
+.zig-global/
+.zig-build/
 zig-out/
 metadata/
 .cache/

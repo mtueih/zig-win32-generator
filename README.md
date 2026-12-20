@@ -52,6 +52,14 @@ vocabulary). A C macro has no metadata representation at all, so no generator
 can produce one; providing them means a caller does not have to re-derive
 `SUCCEEDED` or `MAKEINTRESOURCE` at every use site.
 
+`examples/` holds a small consumer that imports the package by name, the way
+a dependent project does. It is built by the verification suite, so the
+package's public shape is checked, not only its internals:
+
+```powershell
+zig build --build-file examples/build.zig example
+```
+
 ## 2. Requirements
 
 - Windows; PowerShell 7.

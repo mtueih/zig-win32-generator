@@ -186,6 +186,26 @@ try {
         -ReportPath (Join-Path $root 'zig-out/reports/abi-exhaustive.json')
     if ($LASTEXITCODE -ne 0) { throw 'exhaustive ABI check failed' }
 
+    # The example is the consumer's view of the package: it imports the
+    # bindings by name, exactly as a dependent project does. Building it here
+    # keeps the package's public shape working, not just its internals.
+    # The cache and the build root are kept inside examples/ so that building
+    # the example never leaves build residue in the repository.
+    $savedGlobalCache = [Environment]::GetEnvironmentVariable('ZIG_GLOBAL_CACHE_DIR', 'Process')
+    $savedLocalCache = [Environment]::GetEnvironmentVariable('ZIG_LOCAL_CACHE_DIR', 'Process')
+    [Environment]::SetEnvironmentVariable('ZIG_GLOBAL_CACHE_DIR', (Join-Path $root 'examples/.zig-global'), 'Process')
+    [Environment]::SetEnvironmentVariable('ZIG_LOCAL_CACHE_DIR', (Join-Path $root 'examples/.zig-cache'), 'Process')
+    try {
+    Invoke-Native 'zig' @(
+        'build', '--build-file', (Join-Path $root 'examples/build.zig'),
+        'example', "-Dpackage-dir=$verifyPackage"
+    ) -WorkingDirectory (Join-Path $root 'examples')
+    } finally {
+        [Environment]::SetEnvironmentVariable('ZIG_GLOBAL_CACHE_DIR', $savedGlobalCache, 'Process')
+        [Environment]::SetEnvironmentVariable('ZIG_LOCAL_CACHE_DIR', $savedLocalCache, 'Process')
+    }
+    if ($LASTEXITCODE -ne 0) { throw 'example consumer build failed' }
+
     $runtimeDir = Join-Path $verifyPackage 'src'
     $dst = Join-Path $runtimeDir '_runtime_test.zig'
     $exe = Join-Path $runtimeDir '_runtime_test.exe'
