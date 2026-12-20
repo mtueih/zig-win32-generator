@@ -40,6 +40,7 @@ A **library** is a tree containing only `src`; a **package** is that library plu
 | `src/zigtype.zig` | Metadata type → Zig type rendering (COM interfaces are optional pointers). |
 | `src/overrides.zig` | Native projections, calling conventions, audited layout overrides. |
 | `src/emit.zig` | Emits declarations, reports, and ABI-aware API inventory. |
+| `src/oom.zig` | The single out-of-memory exit path. |
 | `runtime/zig.zig` | Hand-written helpers: `HRESULT`, `COLORREF`, strict GUID parsing. |
 
 `exporter/WinmdExporter` writes IR v2 (`manifest.json` + `records.jsonl`). v2 adds `schemaVersion`/`formatVersion`, full named identity for custom modifiers, and `systemType`; v1 is accepted for compatibility with strict shape checks. See [exporter/README.md](exporter/README.md) for the schema.
@@ -48,7 +49,10 @@ A **library** is a tree containing only `src`; a **package** is that library plu
 
 - Windows; PowerShell 7.
 - Exact Zig version in [lock.json](lock.json).
-- .NET 10 SDK for the exporter.
+- Exact .NET 10 SDK version in [lock.json](lock.json) (`dotnet_sdk_version`).
+- Python 3 for the IR schema check (`tools/tests/Test-IrSchema.ps1`). In CI it is
+  provided by a pinned `actions/setup-python` step; locally set `WIN32ZIG_PYTHON` to
+  the interpreter to use.
 - Network access for the first metadata download or update checks.
 
 ## 3. Source workflow
@@ -92,7 +96,29 @@ pwsh -NoProfile -File tools/New-ZigPackage.ps1 \
   -Fingerprint 0xb50ba1d100000001 -MinimumZigVersion 0.17.1
 ```
 
-It copies `src`, adds `build.zig`/`build.zig.zon`/`win32-manifest.json`, and includes the repository `LICENSE`. The manifest records the binding version, metadata version and Zig version triple, so a downstream consumer can tell exactly what produced the package. The package build files are Win32-agnostic.
+It copies `src`, adds `build.zig`/`build.zig.zon`/`win32-manifest.json`, and includes the repository `LICENSE` and `THIRD-PARTY-NOTICES.md`. The manifest records the binding version, metadata version and Zig version triple, so a downstream consumer can tell exactly what produced the package. The package build files are Win32-agnostic.
+
+The package's `build.zig` enforces the **exact** Zig version the bindings were generated with: it reads the recorded `zigVersion` out of `win32-manifest.json` and refuses to build on a different compiler. `minimum_zig_version` in `build.zig.zon` is only a floor for the package manager; a newer Zig can change layout rules, so the generated tree is only trusted on the version it was verified against.
+
+### Failure behaviour
+
+The generator never leaves a half-written tree behind. It renders into a staging
+directory next to the output and swaps it in with a single rename once every file
+is written and every diagnostic is known. A failed or interrupted run therefore
+leaves the previous output exactly as it was, instead of a tree that mixes the old
+generation with a partial new one.
+
+The exit code says what went wrong:
+
+| Exit code | Meaning |
+| --- | --- |
+| `0` | The tree was generated and the output was replaced. |
+| `1` | Usage error, or the IR could not be loaded. |
+| `2` | Generation ran but a named type could not be projected. The diagnostics list every affected type. |
+| `3` | The output could not be written, or the destination was not usable. |
+
+An out-of-memory condition is reported as a diagnostic with exit code `1`, not as
+a panic trace.
 
 ## 4. Verification
 
@@ -111,9 +137,13 @@ pwsh -NoProfile -File tools/tests/Test-PsTools.ps1
 pwsh -NoProfile -File tools/tests/Invoke-VerifyToolTests.ps1
 pwsh -NoProfile -File tools/tests/Test-CiGovernance.ps1
 pwsh -NoProfile -File tools/tests/Test-IrSchema.ps1
+pwsh -NoProfile -File tools/tests/Test-PackageZigPin.ps1
 ```
 
 Equivalent Zig build steps: `zig build test` (`-Quick`), `zig build check` (default), `zig build verify` (`-Determinism`).
+
+Every one of these runs in the `verify` workflow, so a green `verify` check means
+all of them passed on that commit.
 
 ### Layout self-verification
 
@@ -138,7 +168,9 @@ The assertions do not replace the C oracle below: they prove the generated bindi
 
 ### What the ABI oracle covers
 
-`tools/Test-Abi.ps1` compares Zig comptime facts with Windows SDK C headers for a curated high-risk sample: core structs, VARIANT/DECIMAL/CY unions, packing boundaries, architecture-selected records, SIMD alignment, and exported function signatures (including COM interface pointers). It writes `zig-out/reports/abi.json` with per-target results, evidence, and an explicit `uncovered` list.
+`tools/Test-Abi.ps1` compares Zig comptime facts with Windows SDK C headers for a curated high-risk sample: core structs, VARIANT/DECIMAL/CY unions, packing boundaries, architecture-selected records, SIMD alignment, and exported function signatures (including COM interface pointers and **calling conventions**). It writes `zig-out/reports/abi.json` with per-target results, evidence, and an explicit `uncovered` list.
+
+The calling-convention check compares the convention the generated binding uses against the convention the SDK declaration requires, and proves that the SDK's own macro (`WINAPI`, `CDECL`) denotes the same type as the literal declaration. Comparing pointer *sizes* would prove nothing: every convention has the same size as `void *`. On x86 the conventions differ in how they pass arguments and clean the stack, so a mismatch there is a real ABI defect.
 
 **Scope limits (honest by design):**
 
@@ -150,10 +182,18 @@ The assertions do not replace the C oracle below: they prove the generated bindi
 
 ## 5. Pins and update policy
 
-`lock.json` pins the binding version, the Zig version, the metadata version, and the nupkg SHA-256. The scheduled update workflows only **propose** candidates: they create a commit/PR with the candidate SHA, verification result, and review signal. They never merge. The metadata API diff (`tools/Compare-Win32Api.ps1`) validates schema-v2 reports with per-architecture variants and ABI details; unknown schemas, missing details, layout/calling-convention/constant/architecture changes require manual review. `safeAdditive` is advisory, not merge authorization.
+`lock.json` pins the binding version, the Zig version, the .NET SDK version, the metadata version, and the nupkg SHA-256. The scheduled update workflows only **propose** candidates: they create a commit/PR with the candidate SHA, verification result, and review signal. They never merge. The metadata API diff (`tools/Compare-Win32Api.ps1`) validates schema-v2 reports with per-architecture variants and ABI details; unknown schemas, missing details, layout/calling-convention/constant/architecture changes require manual review. `safeAdditive` is advisory, not merge authorization.
 
 Repository administrators must configure branch protection, the required `verify` check, and human approval on the candidate head; see [.github/CI-GOVERNANCE.md](.github/CI-GOVERNANCE.md). External actions are pinned to full commit SHAs and updated by Dependabot.
 
-## 6. License
+## 6. Releasing
+
+The release procedure — the exact steps, the tag format, the branch-protection
+configuration an administrator has to apply, and what must not be claimed before a
+tag exists — is written down in [.github/RELEASE.md](.github/RELEASE.md). It is a
+manual runbook on purpose: a single-maintainer project does not need an automated
+release workflow, and a runbook cannot silently grant itself write permissions.
+
+## 7. License
 
 ISC. See [LICENSE](LICENSE). Generated packages include this license and the [third-party notices](THIRD-PARTY-NOTICES.md) for the upstream metadata they are derived from.

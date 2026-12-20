@@ -12,7 +12,8 @@ abstraction is added.
 | Dimension | Value | Notes |
 | --- | --- | --- |
 | **win32metadata version** | `71.0.52-preview` | Pinned in [`lock.json`](../lock.json) together with the nupkg SHA-256 `1f1ea98e975ae864619267f4fd8e82b29e58f2658f1057b986a92af2355d1bb6`. The generator only ever consumes this exact release. |
-| **Zig version** | `0.17.1` | Pinned in [`lock.json`](../lock.json). `build.zig` refuses to build with any other version, because the exact compiler version is what keeps the generated output byte-for-byte reproducible. |
+| **Zig version** | `0.17.1` | Pinned in [`lock.json`](../lock.json). `build.zig` refuses to build with any other version, because the exact compiler version is what keeps the generated output byte-for-byte reproducible. The generated package enforces the same exact version: its `build.zig` reads the recorded `zigVersion` and refuses to build on a different compiler, because a newer Zig can change layout rules. |
+| **.NET SDK version** | `10.0.405` | Pinned in [`lock.json`](../lock.json) as `dotnet_sdk_version` and used by the `verify` workflow. The exporter has no NuGet dependencies, so the SDK version is the only .NET input that can change the output. |
 | **Generator IR schema** | v2 | `manifest.json` + `records.jsonl` with `schemaVersion`/`formatVersion` = 2. v2 adds `systemType` and full named identity for custom modifiers. Legacy unversioned v1 IR is still accepted by the loader, with stricter shape checks. The structural contract is published as a JSON Schema (draft 2020-12) in `schema/ir-v2.schema.json`; the Zig loader in `src/ir.zig` remains authoritative for the semantic checks (RID order, handle targets, count agreement) that a JSON Schema cannot express. |
 | **Target architecture: x86** | Supported | `x86-windows-gnu`. All-namespace compile check and ABI cross-check both run for this target. |
 | **Target architecture: x86_64** | Supported | `x86_64-windows-gnu`. This is also the only target on which the runtime smoke test executes (Windows x86_64 required). |
@@ -21,7 +22,7 @@ abstraction is added.
 | **Windows SDK version (optional oracle)** | Any installed SDK | `tools/Test-Abi.ps1 -SdkIncludeDir <dir>` cross-checks against a real Windows SDK include tree instead. `<dir>` must contain `um/windows.h` and `shared/wtypes.h`; the directory's leaf name is recorded as the SDK version in the report. This is an *additional* oracle, not a requirement for the default check. |
 | **`WIN32_WINNT` baseline** | `0x0A00` | The ABI oracle's C side compiles with this value and asserts it (`_Static_assert(WIN32_WINNT == 0x0A00, ...)`). The value is recorded in `zig-out/reports/abi.json` under `macros`. |
 | **`NTDDI_VERSION` baseline** | `0x0A000000` | Same as above: asserted in the C oracle and recorded in the report under `macros`. |
-| **Package metadata** | `win32-manifest.json` | Each generated package records `bindingVersion`, `metadataVersion`, `zigVersion`, `nupkgSha256`, and `irSchemaVersion` so a consumer can tell exactly which inputs produced it. |
+| **Package metadata** | `win32-manifest.json` | Each generated package records `bindingVersion`, `metadataVersion`, `zigVersion`, `nupkgSha256`, `irSchemaVersion`, `generatorCommit`, `irManifestSha256` and `irRecordsSha256`, so a consumer can tell exactly which inputs and which generator produced it. |
 
 ### ABI report schema
 
@@ -91,7 +92,14 @@ What the oracle actually covers:
 - architecture-selected records;
 - SIMD alignment, with the audited overrides described above;
 - exported function signatures, including COM interface parameters, which must be
-  projected as optional pointers.
+  projected as optional pointers;
+- **calling conventions**. The oracle compares the convention the generated
+  binding uses against the convention the SDK declaration requires, and proves that
+  the SDK's own macro (`WINAPI`, `CDECL`) denotes the same type as the literal
+  declaration. Comparing pointer sizes alone would prove nothing: every calling
+  convention has the same size as `void *`. On x86 the conventions differ in how
+  they pass arguments and clean the stack, so a mismatch is a real ABI defect
+  that this check now catches.
 
 In addition, the generator emits every layout fact it predicts as a comptime
 assertion inside the generated tree. A wrong prediction therefore becomes a

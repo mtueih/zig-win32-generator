@@ -69,23 +69,20 @@ the generator. The exporter uses only the .NET base class library
 
 ## 3. Distribution of the generated package
 
-The generated package contains the ISC [`LICENSE`](LICENSE) of this project, and is
-intended to also contain this third-party notices file.
+The generated package contains the ISC [`LICENSE`](LICENSE) of this project and
+this third-party notices file, so a downstream distributor gets the upstream
+obligations together with the bindings they apply to.
 
-**Status of the notices copy step.** As of the current state of the pipeline,
-`tools/New-ZigPackage.ps1` copies the repository `LICENSE` into the package but does
-**not** yet copy this notices file. Making the package ship both requires two
-coordinated changes that are outside the scope of this document:
+Both files are copied by `tools/New-ZigPackage.ps1`, and
+`tools/Test-PackageHygiene.ps1` asserts that the package root contains exactly
+`LICENSE`, `THIRD-PARTY-NOTICES.md`, `build.zig`, `build.zig.zon`, `src` and
+`win32-manifest.json`. A package that is missing the notices file therefore
+fails the hygiene check instead of shipping without its attribution.
 
-1. `tools/New-ZigPackage.ps1` must copy `THIRD-PARTY-NOTICES.md` into the package
-   root, and
-2. `tools/Test-PackageHygiene.ps1` must add the notices file to its expected set of
-   package root entries (it currently asserts the exact set
-   `LICENSE`, `build.zig`, `build.zig.zon`, `src`, `win32-manifest.json`).
-
-Until those changes land, this file documents the upstream obligations for anyone who
-redistributes a generated package; a downstream distributor should include it
-alongside the package.
+The hand-written runtime helpers in `runtime/zig.zig` are part of this project
+and are covered by the ISC license. The generator copies that file into the
+generated tree as `src/zig.zig`; it is not a verbatim copy of the `runtime/`
+directory, because that directory contains only this one file.
 
 ## 4. Attribution
 

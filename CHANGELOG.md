@@ -15,32 +15,79 @@ version yet.
 - `binding_version` in `lock.json` (currently `0.1.0`), so the binding version has a
   single source of truth next to the Zig and metadata pins. The package assembler
   rejects a `-Version` that does not match it.
+- `dotnet_sdk_version` in `lock.json` (currently `10.0.405`), so the .NET SDK that
+  builds the exporter is pinned exactly like every other toolchain input. The
+  `verify` workflow uses the pinned value instead of a floating `10.0.x`.
 - `win32-manifest.json` in the generated package, recording `bindingVersion`,
-  `metadataVersion`, `zigVersion`, `nupkgSha256`, and `irSchemaVersion`.
+  `metadataVersion`, `zigVersion`, `nupkgSha256`, `irSchemaVersion`, and the
+  provenance fields `generatorCommit`, `irManifestSha256` and `irRecordsSha256`.
 - `tools/Test-PackageHygiene.ps1`, which asserts the exact set of package root
   entries, rejects build/test residue (cache directories, executables, PDBs, reparse
   points), and validates the manifest fields.
+- `tools/tests/Test-PackageZigPin.ps1`, which fails when the generated package
+  does not pin the exact locked Zig version.
 - `.github/CI-GOVERNANCE.md`, documenting that branch protection, the required
   `verify` check, and human approval are configured by a repository administrator and
   are not created by a workflow file.
+- `.github/RELEASE.md`, a manual release runbook: the exact steps to cut a release,
+  the branch-protection configuration an administrator must apply, and a plain
+  statement that no tag and no GitHub release exist yet.
 - `.github/dependabot.yml`, proposing weekly GitHub Actions updates.
 - `tools/tests/Test-CiGovernance.ps1`, a static policy check over the workflows,
-  the update jobs, and the governance document.
+  the update jobs, and the governance document. It now also asserts that the IR
+  schema test and the package Zig-pin check stay wired into the `verify` workflow.
 - `schema/ir-v2.schema.json` plus `schema/README.md`: a standalone JSON Schema
   (draft 2020-12) contract for the IR v2 directory, with golden fixtures in
   `test/ir-fixtures/` and a validator driven by `tools/tests/Test-IrSchema.ps1`.
+  The schema test now runs in `verify` with a pinned Python interpreter, so the
+  contract cannot rot unnoticed.
 - `src/layout.zig`: the layout model that predicts record size, alignment, and field
   offsets. Every predicted fact is also emitted as a comptime assertion in the
   generated tree, so a wrong prediction fails at compile time instead of silently
   producing a binding with the wrong ABI.
+- `src/oom.zig`: the single out-of-memory exit path. Allocation failures are
+  reported as a diagnostic instead of a panic trace.
+- Table-driven negative tests for the IR loader: ranges that leave the addressed
+  table, ranges whose start plus count overflows, a non-empty range that starts at
+  zero, an unknown signature kind, an out-of-range char code, and a handle that
+  points past the declared rows.
 
 ### Changed
 
+- **Generation is now atomic.** The generator renders into a staging directory next
+  to the output and swaps it in with a single rename once every file is written and
+  every diagnostic is known. A failed or interrupted run leaves the previous output
+  exactly as it was, instead of a tree that mixes the old generation with a partial
+  new one.
+- **The IR loader no longer keeps process-wide state.** The loaded bundle, the
+  allocator and the validation arena used to live in module-level variables, which
+  made the loader single-shot and made a second load reinterpret the first bundle's
+  records. The context is now passed explicitly, and a test pins that two loaded
+  bundles stay independent.
+- **The IR loader validates row ranges.** A range is rejected when it leaves the
+  addressed table, when `start + count` overflows, or when a non-empty range starts
+  at zero. Before, a corrupt range silently read rows of another table.
+- **The failure kinds are distinct.** Exit code `2` means a named type could not be
+  projected, exit code `3` means the output could not be written, and exit code `1`
+  covers usage errors, an unloadable IR and an out-of-memory condition.
 - The package assembler now writes `win32-manifest.json` next to `build.zig`,
   `build.zig.zon`, and the copied `LICENSE`, and takes the metadata fields for that
   manifest from `lock.json`. It rejects a `-Version` that does not match
   `binding_version`, and it retries the directory rename that replaces an existing
   output instead of failing on a transient scanner lock.
+- The generated package now enforces the **exact** Zig version it was built with.
+  Its `build.zig` reads the recorded `zigVersion` and refuses to build on a
+  different compiler, because `minimum_zig_version` is only a floor and a newer Zig
+  can change layout rules.
+- The exporter now resolves every assembly-identity comparison through one matcher
+  (`AssemblyIdentityMatcher`), so the simple-name, culture, public-key-token and
+  version rules are stated once instead of being spelled out per call site.
+- The exporter now confines manifest inputs to the manifest's own directory: a
+  relative path that escapes it, a UNC path, a drive or alternate-data-stream
+  colon, a trailing dot or space, and the reserved DOS device names are rejected.
+- The package assembler now copies `THIRD-PARTY-NOTICES.md` into the package, and
+  the hygiene check expects it. `THIRD-PARTY-NOTICES.md` no longer claims the copy
+  step is outstanding.
 - The verification suite runs the ABI cross-check and the runtime smoke test against a
   copied package under `zig-out/_verify`, so the packaged tree is never mutated by the
   checks.
@@ -52,6 +99,33 @@ version yet.
 - The `verify` job now has the stable job name `verify`, runs on pushes to `main`,
   and does not cancel an in-flight `pull_request` run.
 - `LICENSE` names "zig-win32-generator contributors" as the copyright holder.
+
+### Fixed
+
+- **The calling convention of exported functions was read from the wrong bits.**
+  `ImplMap.attributes` is a `MethodImportAttributes` value whose calling
+  convention lives in bits 8..10. The generator read the low bits instead,
+  which hold `ExactSpelling` and the character set, so **every** exported
+  function was labelled cdecl. On x86 that is a real ABI defect: cdecl and
+  stdcall pass arguments differently and clean the stack differently. The
+  generated tree now uses the convention the metadata actually declares
+  (15,412 of 15,784 exported functions changed from `.c` to the correct
+  convention).
+- **The ABI oracle now compares calling conventions instead of only pointer
+  size.** `sizeof(fnptr) == sizeof(void*)` holds for every convention, so it
+  proved nothing about the convention itself. The oracle now compares the
+  convention the generated binding uses against the convention the SDK
+  declaration requires, and proves that the SDK's own macro (`WINAPI`,
+  `CDECL`) denotes the same type as the literal declaration. A deliberately
+  wrong convention in the generated tree is now caught on x86.
+- `test/abi_dump.zig` no longer shadows the `F` helper with a local alias, which
+  Zig's AST check reports as `local constant shadows declaration of 'F'`.
+- `tools/Invoke-Tests.ps1` no longer fails in its cleanup block. The condition
+  `Test-Path ... -PathType Container -and <count>` made PowerShell read `and`
+  as a parameter name, so the script reported a parameter error after every
+  successful run instead of reporting success.
+- Nested output directories are now created recursively instead of failing on a
+  missing parent directory.
 
 ### Removed
 
@@ -65,6 +139,12 @@ version yet.
 Initial generator release. This is the first version of the repository as a
 standalone generator; generated snapshots are distributed separately by
 [`zig-win32`](https://github.com/mtueih/zig-win32).
+
+> **Publication status.** This version is recorded in `lock.json` as
+> `binding_version` and in this changelog, but the repository has **no Git tag
+> and no GitHub release for it yet**. Until a tag exists, treat `0.1.0` as the
+> version the current tree produces, not as a published artifact. The release
+> procedure is in [.github/RELEASE.md](.github/RELEASE.md).
 
 ### Added
 

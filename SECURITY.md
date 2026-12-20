@@ -37,11 +37,18 @@ snapshots are not patched retroactively.
 | `0.1.0` (current, pinned in `lock.json`) | Yes |
 | Anything older | No |
 
+> **Publication status.** `0.1.0` is the version the current tree produces, as
+> recorded in `lock.json`. The repository has **no Git tag and no GitHub release**
+> for it yet, so there is no published artifact to report a vulnerability
+> against. Once a release exists, this table names the released version. The
+> release procedure is in [.github/RELEASE.md](.github/RELEASE.md).
+
 The generator additionally depends on pinned external inputs:
 
 | Input | Pinned value |
 | --- | --- |
 | Zig | `0.17.1` |
+| .NET SDK | `10.0.405` |
 | `win32metadata` | `71.0.52-preview`, nupkg SHA-256 `1f1ea98e975ae864619267f4fd8e82b29e58f2658f1057b986a92af2355d1bb6` |
 | IR schema | version 2 |
 

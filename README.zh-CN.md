@@ -38,6 +38,7 @@
 | `src/zigtype.zig` | 元数据类型 → Zig 类型渲染；COM 接口渲染为可选指针。 |
 | `src/overrides.zig` | 原生类型映射、调用约定、经过审计的布局 override。 |
 | `src/emit.zig` | 输出声明、报告与 ABI 感知的 API 清单。 |
+| `src/oom.zig` | 唯一的内存耗尽退出路径。 |
 | `runtime/zig.zig` | 手写辅助：`HRESULT`、`COLORREF`、严格 GUID 解析。 |
 
 `exporter/WinmdExporter` 输出 IR v2（`manifest.json` + `records.jsonl`）。v2 增加 `schemaVersion`/`formatVersion`、完整命名身份的自定义 modifier 和 `systemType`；v1 仍可读取但形状检查更严格。详见 [exporter/README.md](exporter/README.md)。
@@ -46,7 +47,8 @@
 
 - Windows、PowerShell 7。
 - [lock.json](lock.json) 指定的精确 Zig 版本。
-- .NET 10 SDK（运行导出器）。
+- [lock.json](lock.json) 指定的精确 .NET 10 SDK 版本（`dotnet_sdk_version`）。
+- Python 3（IR schema 校验，`tools/tests/Test-IrSchema.ps1`）。CI 中由固定版本的 `actions/setup-python` 提供；本地可设置 `WIN32ZIG_PYTHON` 指定解释器。
 - 首次下载元数据或检查更新时需要联网。
 
 ## 3. 源码工作流
@@ -86,11 +88,29 @@ dotnet run --project exporter/WinmdExporter -c Release -- `
 ```powershell
 pwsh -NoProfile -File tools/New-ZigPackage.ps1 `
   -LibraryDir zig-out/library -OutputDir zig-out/package `
-  -Name win32 -Version 71.0.52-preview `
-  -Fingerprint 0xb50ba1d100000001 -MinimumZigVersion 0.17.1
+  -Name win32 -Version 0.1.0 `
+  -Fingerprint 0xb50ba1d100000001 -MinimumZigVersion 0.17.1 `
+  -IrDir zig-out/ir
 ```
 
-它复制 `src`，补充 `build.zig`/`build.zig.zon`，并写入仓库 `LICENSE`。打包器不依赖 Win32 知识。
+它复制 `src`，补充 `build.zig`/`build.zig.zon`/`win32-manifest.json`，并写入仓库 `LICENSE` 与 `THIRD-PARTY-NOTICES.md`。打包器不依赖 Win32 知识。
+
+package 的 `build.zig` 会强制校验**精确**的 Zig 版本：它从 `win32-manifest.json` 读取 `zigVersion`，版本不符即拒绝构建。`build.zig.zon` 里的 `minimum_zig_version` 只是包管理器的下限；更新的 Zig 可能改变布局规则，因此生成的源码树只在被验证过的那个版本上可信。
+
+### 失败行为
+
+生成器不会留下半成品。输出先渲染到输出目录旁的暂存目录，全部文件写完、全部诊断已知之后，才用一次重命名整体换上。因此失败或被中断的运行会原样保留上一次的输出，而不是留下新旧混合的源码树。
+
+退出码说明失败原因：
+
+| 退出码 | 含义 |
+| --- | --- |
+| `0` | 已生成源码树并替换输出。 |
+| `1` | 命令行用法错误，或 IR 无法加载。 |
+| `2` | 生成完成但有命名类型无法投影；诊断会列出全部受影响类型。 |
+| `3` | 输出无法写入，或目标目录不可用。 |
+
+内存耗尽会打印诊断并以退出码 `1` 结束，而不是抛出 panic 堆栈。
 
 ## 4. 验证
 
@@ -108,9 +128,13 @@ pwsh -NoProfile -File tools/Invoke-Tests.ps1 -Determinism
 pwsh -NoProfile -File tools/tests/Test-PsTools.ps1
 pwsh -NoProfile -File tools/tests/Invoke-VerifyToolTests.ps1
 pwsh -NoProfile -File tools/tests/Test-CiGovernance.ps1
+pwsh -NoProfile -File tools/tests/Test-IrSchema.ps1
+pwsh -NoProfile -File tools/tests/Test-PackageZigPin.ps1
 ```
 
 等价 Zig build 步骤：`zig build test`（`-Quick`）、`zig build check`（默认）、`zig build verify`（`-Determinism`）。
+
+以上测试全部在 `verify` 工作流中执行，因此 `verify` 检查变绿即表示它们在该提交上全部通过。
 
 ### ABI oracle 覆盖范围
 
@@ -126,10 +150,14 @@ pwsh -NoProfile -File tools/tests/Test-CiGovernance.ps1
 
 ## 5. 版本固定与更新策略
 
-`lock.json` 固定 Zig 版本、元数据版本和 nupkg SHA-256。定时更新工作流只**提出**候选：创建带候选 SHA、验证结果与审查信号的 commit/PR，绝不自动合并。元数据 API diff（`tools/Compare-Win32Api.ps1`）校验 schema-v2 报告与每架构 ABI 细节；未知 schema、缺失信息、布局/调用约定/常量/架构变化均需人工审查。`safeAdditive` 只是信号，不是合并授权。
+`lock.json` 固定绑定版本、Zig 版本、.NET SDK 版本、元数据版本和 nupkg SHA-256。定时更新工作流只**提出**候选：创建带候选 SHA、验证结果与审查信号的 commit/PR，绝不自动合并。元数据 API diff（`tools/Compare-Win32Api.ps1`）校验 schema-v2 报告与每架构 ABI 细节；未知 schema、缺失信息、布局/调用约定/常量/架构变化均需人工审查。`safeAdditive` 只是信号，不是合并授权。
 
 仓库管理员必须配置分支保护、必需的 `verify` 检查和对候选 head 的人工批准；见 [.github/CI-GOVERNANCE.md](.github/CI-GOVERNANCE.md)。外部 action 固定完整 commit SHA，由 Dependabot 更新。
 
-## 6. 许可证
+## 6. 发布
+
+发布流程——确切步骤、tag 命名格式、管理员需要配置的分支保护，以及在 tag 存在之前不得声称什么——写在 [.github/RELEASE.md](.github/RELEASE.md) 中。它有意采用人工手册的形式：单人维护的项目不需要自动发布工作流，而手册不会悄悄地给自己授予写权限。
+
+## 7. 许可证
 
 ISC，见 [LICENSE](LICENSE)。生成的 package 包含该许可证。
