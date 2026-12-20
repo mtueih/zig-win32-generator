@@ -3,6 +3,7 @@ const std = @import("std");
 const ir = @import("ir.zig");
 const lower = @import("lower.zig");
 const emit = @import("emit.zig");
+const oom = @import("oom.zig");
 
 const global = struct {
     var arena_inst: std.heap.ArenaAllocator = undefined;
@@ -30,7 +31,7 @@ pub fn main(init: std.process.Init.Minimal) !void {
     var threaded: std.Io.Threaded = .init_single_threaded;
     const io = threaded.io();
 
-    var it = try init.args.iterateAllocator(arena);
+    var it = init.args.iterateAllocator(arena) catch oom.fail();
     _ = it.skip();
     var ir_dir: ?[]const u8 = null;
     var out_dir: ?[]const u8 = null;
@@ -87,9 +88,26 @@ pub fn main(init: std.process.Init.Minimal) !void {
         .generation_report = generation_report,
     };
     const stats = emit.generate(arena, io, &db, opts) catch |err| {
-        std.debug.print("win32zig: generation failed: {s}\n", .{@errorName(err)});
-        if (db.diag.items.len > 0) std.debug.print("{s}", .{db.diag.items});
-        std.process.exit(1);
+        // The failure kinds are distinct so a caller can tell an unusable IR
+        // file from a generation that ran but could not project a type, and
+        // from an I/O problem on the output directory.
+        switch (err) {
+            error.UnresolvedNamedType => {
+                std.debug.print("win32zig: generation failed: {d} named type(s) could not be projected\n", .{db.failures});
+                if (db.diag.items.len > 0) std.debug.print("{s}", .{db.diag.items});
+                std.process.exit(2);
+            },
+            error.OutOfMemory => oom.fail(),
+            error.InvalidDestination => {
+                std.debug.print("win32zig: generation failed: '{s}' is not a usable output directory\n", .{out_dir.?});
+                std.process.exit(3);
+            },
+            else => {
+                std.debug.print("win32zig: generation failed: {s}\n", .{@errorName(err)});
+                if (db.diag.items.len > 0) std.debug.print("{s}", .{db.diag.items});
+                std.process.exit(3);
+            },
+        }
     };
 
     std.debug.print(

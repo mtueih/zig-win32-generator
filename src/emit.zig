@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: ISC
 const std = @import("std");
+const oom = @import("oom.zig");
 const md = @import("md.zig");
 const ir = @import("ir.zig");
 const layout = @import("layout.zig");
@@ -39,7 +40,7 @@ pub const Stats = struct {
 
 const EnumMember = layout.EnumMember;
 fn ww(buf: *std.ArrayList(u8), arena: std.mem.Allocator, comptime fmt: []const u8, args: anytype) void {
-    buf.print(arena, fmt, args) catch @panic("oom");
+    buf.print(arena, fmt, args) catch oom.fail();
 }
 
 /// One predicted layout fact, rendered as a comptime assertion.
@@ -86,7 +87,7 @@ fn comCallconv(db: *lower.Db, td: u32, method: []const u8, sig: *const ir.Method
     const supported = std.mem.eql(u8, name, "ThisCall") or std.mem.eql(u8, name, "StdCall") or
         std.mem.eql(u8, name, "Winapi") or std.mem.eql(u8, name, "Cdecl") or std.mem.eql(u8, name, "C") or
         std.mem.eql(u8, name, "FastCall") or std.mem.eql(u8, name, "Default") or std.mem.eql(u8, name, "Unmanaged");
-    if (!supported) recordAbiFailure(db, "COM method", std.fmt.allocPrint(db.arena, "{s}.{s}", .{ db.full[td], method }) catch @panic("oom"), name);
+    if (!supported) recordAbiFailure(db, "COM method", std.fmt.allocPrint(db.arena, "{s}.{s}", .{ db.full[td], method }) catch oom.fail(), name);
     return overrides.callconvFromMethodSig(sig);
 }
 
@@ -99,14 +100,14 @@ const StructEnumInfo = layout.EnumInfo;
 
 fn archSuffix(arena: std.mem.Allocator, bits: u8) []const u8 {
     var out: std.ArrayList(u8) = .empty;
-    if (bits & lower.ARCH_X86 != 0) out.appendSlice(arena, "x86") catch @panic("oom");
+    if (bits & lower.ARCH_X86 != 0) out.appendSlice(arena, "x86") catch oom.fail();
     if (bits & lower.ARCH_X64 != 0) {
-        if (out.items.len > 0) out.append(arena, '_') catch @panic("oom");
-        out.appendSlice(arena, "x64") catch @panic("oom");
+        if (out.items.len > 0) out.append(arena, '_') catch oom.fail();
+        out.appendSlice(arena, "x64") catch oom.fail();
     }
     if (bits & lower.ARCH_ARM64 != 0) {
-        if (out.items.len > 0) out.append(arena, '_') catch @panic("oom");
-        out.appendSlice(arena, "arm64") catch @panic("oom");
+        if (out.items.len > 0) out.append(arena, '_') catch oom.fail();
+        out.appendSlice(arena, "arm64") catch oom.fail();
     }
     return out.items;
 }
@@ -181,13 +182,13 @@ fn emitEnum(db: *lower.Db, td: u32, prefix: []const u8, name: []const u8, indent
     var dup_lines: std.ArrayList([]const u8) = .empty;
     for (info.members) |m| {
         if (first_by_val.get(m.value)) |first| {
-            dup_lines.append(arena, std.fmt.allocPrint(arena, "{s}    pub const {s} = @This().{s};\n", .{ indent, naming.ident(arena, m.name), naming.ident(arena, first) }) catch @panic("oom")) catch @panic("oom");
+            dup_lines.append(arena, std.fmt.allocPrint(arena, "{s}    pub const {s} = @This().{s};\n", .{ indent, naming.ident(arena, m.name), naming.ident(arena, first) }) catch oom.fail()) catch oom.fail();
             continue;
         }
-        first_by_val.put(arena, m.value, m.name) catch @panic("oom");
+        first_by_val.put(arena, m.value, m.name) catch oom.fail();
         ww(buf, arena, "{s}    {s} = {d},\n", .{ indent, naming.ident(arena, m.name), m.value });
     }
-    for (dup_lines.items) |line| buf.appendSlice(arena, line) catch @panic("oom");
+    for (dup_lines.items) |line| buf.appendSlice(arena, line) catch oom.fail();
     ww(buf, arena, "{s}}};\n", .{indent});
 }
 
@@ -254,7 +255,7 @@ fn emitRecord(
     const record_align = recordAlign(db, td, 0);
     ww(buf, arena, "{s}{s}{s} = extern {s} {{\n", .{ indent, prefix, name, if (is_union) "union" else "struct" });
 
-    const deep = std.fmt.allocPrint(arena, "{s}    ", .{indent}) catch @panic("oom");
+    const deep = std.fmt.allocPrint(arena, "{s}    ", .{indent}) catch oom.fail();
     for (kids) |kid| {
         const kname = naming.ident(arena, overrides.typeRename(db.emit_name[kid]));
         emitTypeBody(r, db, kid, "pub const ", kname, deep, buf, stats);
@@ -358,7 +359,7 @@ fn emitDelegate(
     var out: std.ArrayList(u8) = .empty;
     var used: std.StringHashMapUnmanaged(void) = .{};
     for (ms.parameter_types, 0..) |pt, i| {
-        if (i > 0) out.appendSlice(arena, ", ") catch @panic("oom");
+        if (i > 0) out.appendSlice(arena, ", ") catch oom.fail();
         const seq: u32 = @intCast(i + 1);
         var pname: []const u8 = "";
         var is_const = false;
@@ -373,11 +374,11 @@ fn emitDelegate(
         }
         const fixed_name = uniqueParamName(arena, pname, seq, &used, null, r.avoid);
         const text = r.render(pt, is_const, false);
-        out.print(arena, "{s}: {s}", .{ fixed_name, text }) catch @panic("oom");
+        out.print(arena, "{s}: {s}", .{ fixed_name, text }) catch oom.fail();
     }
     const ret = r.render(ms.return_type, false, false);
     if (ms.vararg()) {
-        if (ms.parameter_types.len > 0) out.appendSlice(arena, ", ...") catch @panic("oom") else out.appendSlice(arena, "...") catch @panic("oom");
+        if (ms.parameter_types.len > 0) out.appendSlice(arena, ", ...") catch oom.fail() else out.appendSlice(arena, "...") catch oom.fail();
     }
     ww(buf, arena, "{s}{s}{s} = *const fn({s}) callconv({s}) {s};\n", .{ indent, prefix, name, out.items, cc, ret });
 }
@@ -385,21 +386,21 @@ fn emitDelegate(
 fn uniqueParamName(arena: std.mem.Allocator, raw: []const u8, seq: u32, used: *std.StringHashMapUnmanaged(void), avoid: ?[]const u8, avoid_names: ?*const std.StringHashMapUnmanaged(void)) []const u8 {
     var base: []const u8 = raw;
     if (base.len == 0 or !naming.isPlainIdent(base)) {
-        base = std.fmt.allocPrint(arena, "arg{d}", .{seq - 1}) catch @panic("oom");
+        base = std.fmt.allocPrint(arena, "arg{d}", .{seq - 1}) catch oom.fail();
     }
     if (std.mem.eql(u8, base, "self")) base = "self_arg";
     if (avoid) |av| {
-        if (std.mem.eql(u8, base, av)) base = std.fmt.allocPrint(arena, "{s}_arg", .{base}) catch @panic("oom");
+        if (std.mem.eql(u8, base, av)) base = std.fmt.allocPrint(arena, "{s}_arg", .{base}) catch oom.fail();
     }
     if (avoid_names) |av| {
-        if (av.contains(base)) base = std.fmt.allocPrint(arena, "{s}_arg", .{base}) catch @panic("oom");
+        if (av.contains(base)) base = std.fmt.allocPrint(arena, "{s}_arg", .{base}) catch oom.fail();
     }
     var candidate = base;
     var n: u32 = 1;
     while (used.contains(candidate) or (avoid_names != null and avoid_names.?.contains(candidate))) : (n += 1) {
-        candidate = std.fmt.allocPrint(arena, "{s}_{d}", .{ base, n }) catch @panic("oom");
+        candidate = std.fmt.allocPrint(arena, "{s}_{d}", .{ base, n }) catch oom.fail();
     }
-    used.put(arena, candidate, {}) catch @panic("oom");
+    used.put(arena, candidate, {}) catch oom.fail();
     return naming.ident(arena, candidate);
 }
 
@@ -415,7 +416,7 @@ fn guidString(arena: std.mem.Allocator, fixed: []const ir.AttrValue) ?[]const u8
     const d3: u16 = @truncate(fixed[2].asUint());
     var b: [8]u8 = undefined;
     for (0..8) |i| b[i] = @truncate(fixed[3 + i].asUint());
-    return std.fmt.allocPrint(arena, "{x:0>8}-{x:0>4}-{x:0>4}-{x:0>2}{x:0>2}-{x:0>2}{x:0>2}{x:0>2}{x:0>2}{x:0>2}{x:0>2}", .{ d1, d2, d3, b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7] }) catch @panic("oom");
+    return std.fmt.allocPrint(arena, "{x:0>8}-{x:0>4}-{x:0>4}-{x:0>2}{x:0>2}-{x:0>2}{x:0>2}{x:0>2}{x:0>2}{x:0>2}{x:0>2}", .{ d1, d2, d3, b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7] }) catch oom.fail();
 }
 
 fn emitCom(
@@ -429,7 +430,7 @@ fn emitCom(
 ) void {
     const arena = db.arena;
     stats.coms += 1;
-    const inner = std.fmt.allocPrint(arena, "{s}    ", .{indent}) catch @panic("oom");
+    const inner = std.fmt.allocPrint(arena, "{s}    ", .{indent}) catch oom.fail();
 
     // IID
     if (db.attrs.find(@backingInt(ir.Table.TypeDef), td, "Guid")) |ga| {
@@ -454,9 +455,9 @@ fn emitCom(
             if (raw0.len == 0 or raw0[0] == '.') continue;
             var cand: []const u8 = raw0;
             var n: u32 = 2;
-            while (used_m.contains(cand)) : (n += 1) cand = std.fmt.allocPrint(arena, "{s}_{d}", .{ raw0, n }) catch @panic("oom");
-            used_m.put(arena, cand, {}) catch @panic("oom");
-            zig_method_names.put(arena, @intCast(mi0), naming.ident(arena, cand)) catch @panic("oom");
+            while (used_m.contains(cand)) : (n += 1) cand = std.fmt.allocPrint(arena, "{s}_{d}", .{ raw0, n }) catch oom.fail();
+            used_m.put(arena, cand, {}) catch oom.fail();
+            zig_method_names.put(arena, @intCast(mi0), naming.ident(arena, cand)) catch oom.fail();
         }
     }
 
@@ -508,13 +509,13 @@ fn emitCom(
     var com_avoid: std.StringHashMapUnmanaged(void) = .{};
     if (r.avoid) |av| {
         var ait = av.keyIterator();
-        while (ait.next()) |k| com_avoid.put(arena, k.*, {}) catch @panic("oom");
+        while (ait.next()) |k| com_avoid.put(arena, k.*, {}) catch oom.fail();
     }
     {
         var mi2 = mr.start;
         while (mi2 < mr.limit) : (mi2 += 1) {
             const raw2 = db.rowAt(.MethodDef, mi2).str("name");
-            if (raw2.len > 0) com_avoid.put(arena, raw2, {}) catch @panic("oom");
+            if (raw2.len > 0) com_avoid.put(arena, raw2, {}) catch oom.fail();
         }
     }
     mi = mr.start;
@@ -544,8 +545,8 @@ fn emitCom(
             }
             const fixed_name = uniqueParamName(arena, pname, seq, &used, mname_raw, &com_avoid);
             const text = r.render(ms.parameter_types[i], is_const, false);
-            params.print(arena, ", {s}: {s}", .{ fixed_name, text }) catch @panic("oom");
-            args.print(arena, ", {s}", .{fixed_name}) catch @panic("oom");
+            params.print(arena, ", {s}: {s}", .{ fixed_name, text }) catch oom.fail();
+            args.print(arena, ", {s}", .{fixed_name}) catch oom.fail();
         }
         const ret = r.render(ms.return_type, false, false);
         ww(buf, arena, "{s}pub fn {s}(self: *const {s}{s}) callconv(.@\"inline\") {s} {{\n", .{ inner, mname, name, params.items, ret });
@@ -570,7 +571,10 @@ fn emitFunction(r: *zigtype.Renderer, db: *lower.Db, mi: u32, buf: *std.ArrayLis
     const module_name = if (db.bundle.globalHandle(im.handle("importScope"))) |sid| db.bundle.row(.ModuleRef, sid).str("name") else "";
     const lib = libName(arena, module_name);
     const entry = im.str("importName");
-    const cc_raw: u3 = @intCast(im.uint("attributes") & 7);
+    // The calling convention lives in bits 8..10 of the ImplMap attribute
+    // word. The low bits hold the character set and other flags, so reading
+    // them would mislabel every exported function as cdecl.
+    const cc_raw = overrides.implMapCallconv(im.uint("attributes"));
     var cc = overrides.callconvFromImplMap(cc_raw);
     if (!overrides.isSupportedImplMapCallconv(cc_raw)) {
         recordAbiFailure(db, "function", decl_name, "unsupported ImplMap calling convention");
@@ -601,19 +605,19 @@ fn emitFunction(r: *zigtype.Renderer, db: *lower.Db, mi: u32, buf: *std.ArrayLis
         }
         const text = r.render(ms.parameter_types[i], is_const, false);
         if (i > 0) {
-            types_only.appendSlice(arena, ", ") catch @panic("oom");
+            types_only.appendSlice(arena, ", ") catch oom.fail();
         }
-        types_only.appendSlice(arena, text) catch @panic("oom");
+        types_only.appendSlice(arena, text) catch oom.fail();
         const fixed_name = uniqueParamName(arena, pname, seq, &used, mname_raw, r.avoid);
-        params.print(arena, "{s}: {s}", .{ fixed_name, text }) catch @panic("oom");
-        if (i + 1 < ms.parameter_types.len) params.appendSlice(arena, ", ") catch @panic("oom");
+        params.print(arena, "{s}: {s}", .{ fixed_name, text }) catch oom.fail();
+        if (i + 1 < ms.parameter_types.len) params.appendSlice(arena, ", ") catch oom.fail();
     }
     if (ms.vararg()) {
         if (ms.parameter_types.len > 0) {
-            params.appendSlice(arena, ", ...") catch @panic("oom");
-            types_only.appendSlice(arena, ", ...") catch @panic("oom");
+            params.appendSlice(arena, ", ...") catch oom.fail();
+            types_only.appendSlice(arena, ", ...") catch oom.fail();
         } else {
-            params.appendSlice(arena, "...") catch @panic("oom");
+            params.appendSlice(arena, "...") catch oom.fail();
         }
     }
     const ret = r.render(ms.return_type, false, false);
@@ -629,7 +633,7 @@ fn libName(arena: std.mem.Allocator, module_name: []const u8) []const u8 {
     var name = module_name;
     if (name.len > 4 and std.ascii.eqlIgnoreCase(name[name.len - 4 ..], ".dll")) name = name[0 .. name.len - 4];
     var out: std.ArrayList(u8) = .empty;
-    for (name) |c| out.append(arena, std.ascii.toLower(c)) catch @panic("oom");
+    for (name) |c| out.append(arena, std.ascii.toLower(c)) catch oom.fail();
     return out.items;
 }
 
@@ -657,7 +661,7 @@ fn constSigned(v: *const ir.ValueNode, default: bool) bool {
 }
 
 fn stringLiteral(arena: std.mem.Allocator, s: []const u8) []const u8 {
-    return std.fmt.allocPrint(arena, "\"{s}\"", .{zigStringInner(arena, s)}) catch @panic("oom");
+    return std.fmt.allocPrint(arena, "\"{s}\"", .{zigStringInner(arena, s)}) catch oom.fail();
 }
 
 fn renderConstantLine(r: *zigtype.Renderer, db: *lower.Db, fi: u32, field_type: *const ir.Type, name_override: ?[]const u8) ?ConstLine {
@@ -682,29 +686,29 @@ fn renderConstantLine(r: *zigtype.Renderer, db: *lower.Db, fi: u32, field_type: 
                     r.uses_runtime = true;
                     const gs = if (value.tag == .string or value.tag == .value) value.string else null;
                     if (gs == null) return null;
-                    return .{ .name = name, .raw_name = raw_name, .key = key, .code = std.fmt.allocPrint(arena, "pub const {s} = zig.Guid.initString({s});\n", .{ name, stringLiteral(arena, gs.?) }) catch @panic("oom") };
+                    return .{ .name = name, .raw_name = raw_name, .key = key, .code = std.fmt.allocPrint(arena, "pub const {s} = zig.Guid.initString({s});\n", .{ name, stringLiteral(arena, gs.?) }) catch oom.fail() };
                 }
                 if (reg.kind != .native) {
                     r.uses_runtime = true;
                     const ty: []const u8 = if (reg.kind == .string_u8) "[*:0]align(1) const u8" else "[*:0]align(1) const u16";
-                    if (raw == 0) return .{ .name = name, .raw_name = raw_name, .key = key, .code = std.fmt.allocPrint(arena, "pub const {s}: ?{s} = null;\n", .{ name, ty }) catch @panic("oom") };
+                    if (raw == 0) return .{ .name = name, .raw_name = raw_name, .key = key, .code = std.fmt.allocPrint(arena, "pub const {s}: ?{s} = null;\n", .{ name, ty }) catch oom.fail() };
                     const sv: i64 = signExtend(raw, @intCast(@max(bits, 1)));
-                    return .{ .name = name, .raw_name = raw_name, .key = key, .code = std.fmt.allocPrint(arena, "pub const {s} = zig.typedConst({s}, @as(i64, {d}));\n", .{ name, ty, sv }) catch @panic("oom") };
+                    return .{ .name = name, .raw_name = raw_name, .key = key, .code = std.fmt.allocPrint(arena, "pub const {s} = zig.typedConst({s}, @as(i64, {d}));\n", .{ name, ty, sv }) catch oom.fail() };
                 }
                 if (std.mem.startsWith(u8, reg.text, "zig.")) r.uses_runtime = true;
                 if (reg.optional) {
                     r.uses_runtime = true;
-                    if (raw == 0) return .{ .name = name, .raw_name = raw_name, .key = key, .code = std.fmt.allocPrint(arena, "pub const {s}: ?{s} = null;\n", .{ name, reg.text }) catch @panic("oom") };
+                    if (raw == 0) return .{ .name = name, .raw_name = raw_name, .key = key, .code = std.fmt.allocPrint(arena, "pub const {s}: ?{s} = null;\n", .{ name, reg.text }) catch oom.fail() };
                     const sv: i64 = signExtend(raw, @intCast(@max(bits, 1)));
-                    return .{ .name = name, .raw_name = raw_name, .key = key, .code = std.fmt.allocPrint(arena, "pub const {s} = zig.typedConst({s}, @as(i64, {d}));\n", .{ name, reg.text, sv }) catch @panic("oom") };
+                    return .{ .name = name, .raw_name = raw_name, .key = key, .code = std.fmt.allocPrint(arena, "pub const {s} = zig.typedConst({s}, @as(i64, {d}));\n", .{ name, reg.text, sv }) catch oom.fail() };
                 }
                 const signed = std.mem.eql(u8, reg.text, "i32") or std.mem.eql(u8, reg.text, "i16") or std.mem.eql(u8, reg.text, "isize") or std.mem.eql(u8, reg.text, "zig.HRESULT") or constSigned(value, false);
                 const lit: i128 = if (signed) @as(i128, signExtend(raw, @intCast(@max(bits, 1)))) else @as(i128, raw);
                 if (std.mem.eql(u8, reg.text, "std.os.windows.NTSTATUS")) {
                     const raw_u32: u32 = @truncate(raw);
-                    return .{ .name = name, .raw_name = raw_name, .key = key, .code = std.fmt.allocPrint(arena, "pub const {s}: {s} = @enumFromInt({d});\n", .{ name, reg.text, raw_u32 }) catch @panic("oom") };
+                    return .{ .name = name, .raw_name = raw_name, .key = key, .code = std.fmt.allocPrint(arena, "pub const {s}: {s} = @enumFromInt({d});\n", .{ name, reg.text, raw_u32 }) catch oom.fail() };
                 }
-                return .{ .name = name, .raw_name = raw_name, .key = key, .code = std.fmt.allocPrint(arena, "pub const {s}: {s} = {d};\n", .{ name, reg.text, lit }) catch @panic("oom") };
+                return .{ .name = name, .raw_name = raw_name, .key = key, .code = std.fmt.allocPrint(arena, "pub const {s}: {s} = {d};\n", .{ name, reg.text, lit }) catch oom.fail() };
             }
             const cands = db.lookup(n.ns, n.name);
             for (cands) |td| {
@@ -726,18 +730,18 @@ fn renderConstantLine(r: *zigtype.Renderer, db: *lower.Db, fi: u32, field_type: 
                     }
                 }
                 if (member_name) |mn| {
-                    return .{ .name = name, .raw_name = raw_name, .key = key, .code = std.fmt.allocPrint(arena, "pub const {s} = {s}.{s};\n", .{ name, eq, naming.ident(arena, mn) }) catch @panic("oom") };
+                    return .{ .name = name, .raw_name = raw_name, .key = key, .code = std.fmt.allocPrint(arena, "pub const {s} = {s}.{s};\n", .{ name, eq, naming.ident(arena, mn) }) catch oom.fail() };
                 }
-                return .{ .name = name, .raw_name = raw_name, .key = key, .code = std.fmt.allocPrint(arena, "pub const {s}: {s} = @enumFromInt({d});\n", .{ name, eq, val }) catch @panic("oom") };
+                return .{ .name = name, .raw_name = raw_name, .key = key, .code = std.fmt.allocPrint(arena, "pub const {s}: {s} = @enumFromInt({d});\n", .{ name, eq, val }) catch oom.fail() };
             }
             if (cands.len > 0) {
                 const td = cands[0];
                 if (db.kind[td] == .handle) {
                     r.uses_runtime = true;
                     const ht = r.namedRef(n.ns, n.name);
-                    if (raw == 0) return .{ .name = name, .raw_name = raw_name, .key = key, .code = std.fmt.allocPrint(arena, "pub const {s}: ?{s} = null;\n", .{ name, ht }) catch @panic("oom") };
+                    if (raw == 0) return .{ .name = name, .raw_name = raw_name, .key = key, .code = std.fmt.allocPrint(arena, "pub const {s}: ?{s} = null;\n", .{ name, ht }) catch oom.fail() };
                     const sv: i64 = signExtend(raw, @intCast(@max(bits, 1)));
-                    return .{ .name = name, .raw_name = raw_name, .key = key, .code = std.fmt.allocPrint(arena, "pub const {s} = zig.typedConst({s}, @as(i64, {d}));\n", .{ name, ht, sv }) catch @panic("oom") };
+                    return .{ .name = name, .raw_name = raw_name, .key = key, .code = std.fmt.allocPrint(arena, "pub const {s} = zig.typedConst({s}, @as(i64, {d}));\n", .{ name, ht, sv }) catch oom.fail() };
                 }
                 if (db.kind[td] == .typedef_alias) {
                     if (typedefUnderlying(db, td)) |u| {
@@ -746,7 +750,7 @@ fn renderConstantLine(r: *zigtype.Renderer, db: *lower.Db, fi: u32, field_type: 
                             if (primIntInfo(uu.primitive.code)) |ii| {
                                 const lit: i128 = if (ii.signed) signExtend(raw, @intCast(@max(bits, 1))) else raw;
                                 const tt = r.namedRef(n.ns, n.name);
-                                return .{ .name = name, .raw_name = raw_name, .key = key, .code = std.fmt.allocPrint(arena, "pub const {s}: {s} = {d};\n", .{ name, tt, lit }) catch @panic("oom") };
+                                return .{ .name = name, .raw_name = raw_name, .key = key, .code = std.fmt.allocPrint(arena, "pub const {s}: {s} = {d};\n", .{ name, tt, lit }) catch oom.fail() };
                             }
                         }
                         // Explicitly projected typedef aliases (HTREEITEM and
@@ -756,9 +760,9 @@ fn renderConstantLine(r: *zigtype.Renderer, db: *lower.Db, fi: u32, field_type: 
                         r.uses_runtime = true;
                         const sv: i64 = signExtend(raw, @intCast(@max(bits, 1)));
                         if (raw == 0 and std.mem.startsWith(u8, tt, "?")) {
-                            return .{ .name = name, .raw_name = raw_name, .key = key, .code = std.fmt.allocPrint(arena, "pub const {s}: ?{s} = null;\n", .{ name, tt[1..] }) catch @panic("oom") };
+                            return .{ .name = name, .raw_name = raw_name, .key = key, .code = std.fmt.allocPrint(arena, "pub const {s}: ?{s} = null;\n", .{ name, tt[1..] }) catch oom.fail() };
                         }
-                        return .{ .name = name, .raw_name = raw_name, .key = key, .code = std.fmt.allocPrint(arena, "pub const {s} = zig.typedConst({s}, @as(i64, {d}));\n", .{ name, tt, sv }) catch @panic("oom") };
+                        return .{ .name = name, .raw_name = raw_name, .key = key, .code = std.fmt.allocPrint(arena, "pub const {s} = zig.typedConst({s}, @as(i64, {d}));\n", .{ name, tt, sv }) catch oom.fail() };
                     }
                 }
             }
@@ -770,21 +774,21 @@ fn renderConstantLine(r: *zigtype.Renderer, db: *lower.Db, fi: u32, field_type: 
             if (primIntInfo(code)) |ii| {
                 const lit: i128 = if (ii.signed) @as(i128, signExtend(raw, @intCast(@max(bits, 1)))) else @as(i128, raw);
                 const tt = r.render(field_type, false, false);
-                return .{ .name = name, .raw_name = raw_name, .key = key, .code = std.fmt.allocPrint(arena, "pub const {s}: {s} = {d};\n", .{ name, tt, lit }) catch @panic("oom") };
+                return .{ .name = name, .raw_name = raw_name, .key = key, .code = std.fmt.allocPrint(arena, "pub const {s}: {s} = {d};\n", .{ name, tt, lit }) catch oom.fail() };
             }
             const p = std.enums.fromInt(ir.Prim, code) orelse return null;
             if (p == .boolean) {
-                return .{ .name = name, .raw_name = raw_name, .key = key, .code = std.fmt.allocPrint(arena, "pub const {s}: bool = {s};\n", .{ name, if (raw != 0) "true" else "false" }) catch @panic("oom") };
+                return .{ .name = name, .raw_name = raw_name, .key = key, .code = std.fmt.allocPrint(arena, "pub const {s}: bool = {s};\n", .{ name, if (raw != 0) "true" else "false" }) catch oom.fail() };
             }
             if (p == .string) {
                 const s = if (value.tag == .string or value.tag == .value) value.string orelse "" else "";
-                return .{ .name = name, .raw_name = raw_name, .key = key, .code = std.fmt.allocPrint(arena, "pub const {s} = {s};\n", .{ name, stringLiteral(arena, s) }) catch @panic("oom") };
+                return .{ .name = name, .raw_name = raw_name, .key = key, .code = std.fmt.allocPrint(arena, "pub const {s} = {s};\n", .{ name, stringLiteral(arena, s) }) catch oom.fail() };
             }
             if (p == .r4 or p == .r8) {
                 if (p == .r4) {
-                    return .{ .name = name, .raw_name = raw_name, .key = key, .code = std.fmt.allocPrint(arena, "pub const {s}: f32 = @bitCast(@as(u32, 0x{x}));\n", .{ name, @as(u32, @truncate(raw)) }) catch @panic("oom") };
+                    return .{ .name = name, .raw_name = raw_name, .key = key, .code = std.fmt.allocPrint(arena, "pub const {s}: f32 = @bitCast(@as(u32, 0x{x}));\n", .{ name, @as(u32, @truncate(raw)) }) catch oom.fail() };
                 }
-                return .{ .name = name, .raw_name = raw_name, .key = key, .code = std.fmt.allocPrint(arena, "pub const {s}: f64 = @bitCast(@as(u64, 0x{x}));\n", .{ name, raw }) catch @panic("oom") };
+                return .{ .name = name, .raw_name = raw_name, .key = key, .code = std.fmt.allocPrint(arena, "pub const {s}: f64 = @bitCast(@as(u64, 0x{x}));\n", .{ name, raw }) catch oom.fail() };
             }
         },
         else => {},
@@ -811,28 +815,28 @@ fn wideBlobToZigString(arena: std.mem.Allocator, blob: []const u8) []const u8 {
         }
         var buf: [4]u8 = undefined;
         const n = std.unicode.utf8Encode(cp, &buf) catch continue;
-        utf8.appendSlice(arena, buf[0..n]) catch @panic("oom");
+        utf8.appendSlice(arena, buf[0..n]) catch oom.fail();
     }
     while (utf8.items.len > 0 and utf8.items[utf8.items.len - 1] == 0) _ = utf8.pop();
     var out: std.ArrayList(u8) = .empty;
-    out.append(arena, '"') catch @panic("oom");
+    out.append(arena, '"') catch oom.fail();
     for (utf8.items) |c| {
         switch (c) {
-            '"' => out.appendSlice(arena, "\\\"") catch @panic("oom"),
-            '\\' => out.appendSlice(arena, "\\\\") catch @panic("oom"),
-            '\n' => out.appendSlice(arena, "\\n") catch @panic("oom"),
-            '\r' => out.appendSlice(arena, "\\r") catch @panic("oom"),
-            '\t' => out.appendSlice(arena, "\\t") catch @panic("oom"),
+            '"' => out.appendSlice(arena, "\\\"") catch oom.fail(),
+            '\\' => out.appendSlice(arena, "\\\\") catch oom.fail(),
+            '\n' => out.appendSlice(arena, "\\n") catch oom.fail(),
+            '\r' => out.appendSlice(arena, "\\r") catch oom.fail(),
+            '\t' => out.appendSlice(arena, "\\t") catch oom.fail(),
             else => {
                 if (c < 0x20 or c == 0x7f) {
-                    out.print(arena, "\\x{x:0>2}", .{c}) catch @panic("oom");
+                    out.print(arena, "\\x{x:0>2}", .{c}) catch oom.fail();
                 } else {
-                    out.append(arena, c) catch @panic("oom");
+                    out.append(arena, c) catch oom.fail();
                 }
             },
         }
     }
-    out.append(arena, '"') catch @panic("oom");
+    out.append(arena, '"') catch oom.fail();
     return out.items;
 }
 
@@ -853,15 +857,15 @@ const ImportEntry = struct { name: []const u8, rel: []const u8 };
 fn zigStringInner(arena: std.mem.Allocator, s: []const u8) []const u8 {
     var out: std.ArrayList(u8) = .empty;
     for (s) |c| switch (c) {
-        '"' => out.appendSlice(arena, "\\\"") catch @panic("oom"),
-        '\\' => out.appendSlice(arena, "\\\\") catch @panic("oom"),
-        '\n' => out.appendSlice(arena, "\\n") catch @panic("oom"),
-        '\r' => out.appendSlice(arena, "\\r") catch @panic("oom"),
-        '\t' => out.appendSlice(arena, "\\t") catch @panic("oom"),
+        '"' => out.appendSlice(arena, "\\\"") catch oom.fail(),
+        '\\' => out.appendSlice(arena, "\\\\") catch oom.fail(),
+        '\n' => out.appendSlice(arena, "\\n") catch oom.fail(),
+        '\r' => out.appendSlice(arena, "\\r") catch oom.fail(),
+        '\t' => out.appendSlice(arena, "\\t") catch oom.fail(),
         else => if (c < 0x20 or c == 0x7f) {
-            out.print(arena, "\\x{x:0>2}", .{c}) catch @panic("oom");
+            out.print(arena, "\\x{x:0>2}", .{c}) catch oom.fail();
         } else {
-            out.append(arena, c) catch @panic("oom");
+            out.append(arena, c) catch oom.fail();
         },
     };
     return out.items;
@@ -1256,7 +1260,7 @@ fn layoutAssertionPath(arena: std.mem.Allocator, decl_file: []const u8) ![]const
     const dir = std.fs.path.dirname(decl_file) orelse "src";
     const base = std.fs.path.basename(decl_file);
     const stem = if (std.mem.endsWith(u8, base, ".zig")) base[0 .. base.len - 4] else base;
-    return std.fmt.allocPrint(arena, "{s}/{s}_layout_assertions.zig", .{ dir, stem }) catch @panic("oom");
+    return std.fmt.allocPrint(arena, "{s}/{s}_layout_assertions.zig", .{ dir, stem }) catch oom.fail();
 }
 
 /// Collect the layout predictions for every record declared in a namespace.
@@ -1320,7 +1324,7 @@ fn collectLayoutAsserts(
                     .alignment = prediction.alignment,
                     .fields = prediction.fields,
                     .is_union = prediction.is_union,
-                }) catch @panic("oom");
+                }) catch oom.fail();
             }
         }
     }
@@ -1344,7 +1348,7 @@ fn qualifiedTypePath(
     while (parent) |p| {
         const step = std.fmt.allocPrint(arena, ".{s}", .{
             naming.ident(arena, overrides.typeRename(db.emit_name[p])),
-        }) catch @panic("oom");
+        }) catch oom.fail();
         try path.insertSlice(arena, 0, step);
         parent = db.parent[p];
     }
@@ -1415,7 +1419,7 @@ const ArchGuard = struct {
 /// `@offsetOf` needs the field name at compile time, so it is baked into the
 /// generated source rather than passed through a runtime value.
 fn fieldLiteral(arena: std.mem.Allocator, name: []const u8) []const u8 {
-    return std.fmt.allocPrint(arena, "\"{s}\"", .{name}) catch @panic("oom");
+    return std.fmt.allocPrint(arena, "\"{s}\"", .{name}) catch oom.fail();
 }
 
 /// Build the `if (switch ...) { ... }` guard for an architecture mask.
@@ -1426,11 +1430,11 @@ fn archGuard(arena: std.mem.Allocator, bits: u8) ArchGuard {
         return .{ .open = "", .close = "" };
     }
     var open: std.ArrayList(u8) = .empty;
-    open.appendSlice(arena, "if (switch (builtin.target.cpu.arch) { ") catch @panic("oom");
-    if (bits & lower.ARCH_X86 != 0) open.appendSlice(arena, ".x86 => true, ") catch @panic("oom");
-    if (bits & lower.ARCH_X64 != 0) open.appendSlice(arena, ".x86_64 => true, ") catch @panic("oom");
-    if (bits & lower.ARCH_ARM64 != 0) open.appendSlice(arena, ".aarch64 => true, ") catch @panic("oom");
-    open.appendSlice(arena, "else => false }) {") catch @panic("oom");
+    open.appendSlice(arena, "if (switch (builtin.target.cpu.arch) { ") catch oom.fail();
+    if (bits & lower.ARCH_X86 != 0) open.appendSlice(arena, ".x86 => true, ") catch oom.fail();
+    if (bits & lower.ARCH_X64 != 0) open.appendSlice(arena, ".x86_64 => true, ") catch oom.fail();
+    if (bits & lower.ARCH_ARM64 != 0) open.appendSlice(arena, ".aarch64 => true, ") catch oom.fail();
+    open.appendSlice(arena, "else => false }) {") catch oom.fail();
     return .{ .open = open.items, .close = "}" };
 }
 // ---------------------------------------------------------------------------
@@ -1452,30 +1456,30 @@ const ApiVariant = struct { arch: []const u8, signature: []const u8 };
 fn typeSig(db: *const lower.Db, t: *const ir.Type) []const u8 {
     const arena = db.arena;
     return switch (t.*) {
-        .primitive => |p| std.fmt.allocPrint(arena, "{s}", .{zigtype.primText(p.code)}) catch @panic("oom"),
+        .primitive => |p| std.fmt.allocPrint(arena, "{s}", .{zigtype.primText(p.code)}) catch oom.fail(),
         .typedef, .typeref, .typespec => blk: {
             const n = db.bundle.nameOfType(t);
-            break :blk std.fmt.allocPrint(arena, "{s}.{s}", .{ n.ns, n.name }) catch @panic("oom");
+            break :blk std.fmt.allocPrint(arena, "{s}.{s}", .{ n.ns, n.name }) catch oom.fail();
         },
         .modified => |m| typeSig(db, m.unmodified),
-        .pointer => |p| std.fmt.allocPrint(arena, "*{s}", .{typeSig(db, p)}) catch @panic("oom"),
-        .byref => |p| std.fmt.allocPrint(arena, "*{s}", .{typeSig(db, p)}) catch @panic("oom"),
-        .szarray => |p| std.fmt.allocPrint(arena, "[*]{s}", .{typeSig(db, p)}) catch @panic("oom"),
+        .pointer => |p| std.fmt.allocPrint(arena, "*{s}", .{typeSig(db, p)}) catch oom.fail(),
+        .byref => |p| std.fmt.allocPrint(arena, "*{s}", .{typeSig(db, p)}) catch oom.fail(),
+        .szarray => |p| std.fmt.allocPrint(arena, "[*]{s}", .{typeSig(db, p)}) catch oom.fail(),
         .pinned => |p| typeSig(db, p),
-        .array => |a| std.fmt.allocPrint(arena, "[{d}]{s}", .{ if (a.sizes.len > 0) a.sizes[0] else 1, typeSig(db, a.element) }) catch @panic("oom"),
+        .array => |a| std.fmt.allocPrint(arena, "[{d}]{s}", .{ if (a.sizes.len > 0) a.sizes[0] else 1, typeSig(db, a.element) }) catch oom.fail(),
         .genericInst => |g| blk: {
             var out: std.ArrayList(u8) = .empty;
-            out.appendSlice(arena, typeSig(db, g.generic)) catch @panic("oom");
-            out.append(arena, '<') catch @panic("oom");
+            out.appendSlice(arena, typeSig(db, g.generic)) catch oom.fail();
+            out.append(arena, '<') catch oom.fail();
             for (g.arguments, 0..) |a, i| {
-                if (i > 0) out.append(arena, ',') catch @panic("oom");
-                out.appendSlice(arena, typeSig(db, a)) catch @panic("oom");
+                if (i > 0) out.append(arena, ',') catch oom.fail();
+                out.appendSlice(arena, typeSig(db, a)) catch oom.fail();
             }
-            out.append(arena, '>') catch @panic("oom");
+            out.append(arena, '>') catch oom.fail();
             break :blk out.items;
         },
-        .genericTypeParam => |i| std.fmt.allocPrint(arena, "T{d}", .{i}) catch @panic("oom"),
-        .genericMethodParam => |i| std.fmt.allocPrint(arena, "M{d}", .{i}) catch @panic("oom"),
+        .genericTypeParam => |i| std.fmt.allocPrint(arena, "T{d}", .{i}) catch oom.fail(),
+        .genericMethodParam => |i| std.fmt.allocPrint(arena, "M{d}", .{i}) catch oom.fail(),
         .functionPointer => |m| methodSigText(db, &m),
         .serializedType => |n| n,
         .systemType => "System.Type",
@@ -1485,15 +1489,15 @@ fn typeSig(db: *const lower.Db, t: *const ir.Type) []const u8 {
 fn methodSigText(db: *const lower.Db, m: *const ir.MethodSig) []const u8 {
     const arena = db.arena;
     var out: std.ArrayList(u8) = .empty;
-    out.appendSlice(arena, "fn(") catch @panic("oom");
+    out.appendSlice(arena, "fn(") catch oom.fail();
     for (m.parameter_types, 0..) |p, i| {
-        if (i > 0) out.append(arena, ',') catch @panic("oom");
-        out.appendSlice(arena, typeSig(db, p)) catch @panic("oom");
+        if (i > 0) out.append(arena, ',') catch oom.fail();
+        out.appendSlice(arena, typeSig(db, p)) catch oom.fail();
     }
     out.print(arena, ")->{s};callconv={s}/{d};projected={s}", .{
         typeSig(db, m.return_type),         m.calling_convention_name, m.calling_convention,
         overrides.callconvFromMethodSig(m),
-    }) catch @panic("oom");
+    }) catch oom.fail();
     return out.items;
 }
 
@@ -1505,15 +1509,15 @@ fn enumSignature(db: *lower.Db, td: u32) []const u8 {
     };
     var out: std.ArrayList(u8) = .empty;
     if (info.packed_flags) {
-        out.print(arena, "packed(u{d}){{", .{info.bits}) catch @panic("oom");
+        out.print(arena, "packed(u{d}){{", .{info.bits}) catch oom.fail();
     } else {
-        out.print(arena, "enum({s}){{", .{enumTag(arena, info.bits, info.signed)}) catch @panic("oom");
+        out.print(arena, "enum({s}){{", .{enumTag(arena, info.bits, info.signed)}) catch oom.fail();
     }
     for (info.members, 0..) |m, i| {
-        if (i > 0) out.append(arena, ',') catch @panic("oom");
-        out.print(arena, "{s}={d}", .{ m.name, m.value }) catch @panic("oom");
+        if (i > 0) out.append(arena, ',') catch oom.fail();
+        out.print(arena, "{s}={d}", .{ m.name, m.value }) catch oom.fail();
     }
-    out.append(arena, '}') catch @panic("oom");
+    out.append(arena, '}') catch oom.fail();
     return out.items;
 }
 
@@ -1524,12 +1528,12 @@ fn declarationSignature(db: *lower.Db, td: u32) []const u8 {
         .handle => "handle",
         .typedef_alias => blk: {
             const u = typedefUnderlying(db, td) orelse break :blk "alias(void)";
-            break :blk std.fmt.allocPrint(arena, "alias({s})", .{typeSig(db, u)}) catch @panic("oom");
+            break :blk std.fmt.allocPrint(arena, "alias({s})", .{typeSig(db, u)}) catch oom.fail();
         },
         .delegate => blk: {
             var cc: []const u8 = "Winapi/3";
             if (db.attrs.find(@backingInt(ir.Table.TypeDef), td, "UnmanagedFunctionPointer")) |a| {
-                if (a.fixed.len > 0) cc = std.fmt.allocPrint(arena, "UnmanagedFunctionPointer/{d}", .{a.fixed[0].asUint()}) catch @panic("oom");
+                if (a.fixed.len > 0) cc = std.fmt.allocPrint(arena, "UnmanagedFunctionPointer/{d}", .{a.fixed[0].asUint()}) catch oom.fail();
             }
             const mr = db.methodsOf(td);
             var mi = mr.start;
@@ -1539,10 +1543,10 @@ fn declarationSignature(db: *lower.Db, td: u32) []const u8 {
                     const sig = m.methodSig("signature");
                     break :blk std.fmt.allocPrint(arena, "{s};delegate-callconv={s};projected={s}", .{
                         methodSigText(db, &sig), cc, delegateCallconv(db, td),
-                    }) catch @panic("oom");
+                    }) catch oom.fail();
                 }
             }
-            break :blk std.fmt.allocPrint(arena, "fn();callconv={s};projected={s}", .{ cc, delegateCallconv(db, td) }) catch @panic("oom");
+            break :blk std.fmt.allocPrint(arena, "fn();callconv={s};projected={s}", .{ cc, delegateCallconv(db, td) }) catch oom.fail();
         },
         .record => blk: {
             var out: std.ArrayList(u8) = .empty;
@@ -1556,27 +1560,27 @@ fn declarationSignature(db: *lower.Db, td: u32) []const u8 {
             const alignment = recordAlign(db, td, 0);
             out.print(arena, "extern {s};layout={s};pack={s};union={s};align={d};alignmentSource={s};fields{{", .{
                 if (is_union) "union" else "struct",                                                     if (explicit) "explicit" else "sequential",
-                if (pack) |p| std.fmt.allocPrint(arena, "{d}", .{p}) catch @panic("oom") else "default", if (is_union) "true" else "false",
+                if (pack) |p| std.fmt.allocPrint(arena, "{d}", .{p}) catch oom.fail() else "default", if (is_union) "true" else "false",
                 alignment,                                                                               if (overrides.recordAlignment(db.ns[td], db.short[td]) != null) "audited-sdk" else "metadata",
-            }) catch @panic("oom");
+            }) catch oom.fail();
             var fi = fr.start;
             while (fi < fr.limit) : (fi += 1) {
                 const f = db.bundle.row(.Field, fi);
                 if ((f.uint("attributes") & (FIELD_ATTRIBUTE_LITERAL | FIELD_ATTRIBUTE_STATIC)) != 0) continue;
                 if (db.field_offsets.get(fi)) |off| {
-                    out.print(arena, "{s}:{s}@{d},", .{ f.str("name"), typeSig(db, f.typeNode("signature")), off }) catch @panic("oom");
+                    out.print(arena, "{s}:{s}@{d},", .{ f.str("name"), typeSig(db, f.typeNode("signature")), off }) catch oom.fail();
                 } else {
-                    out.print(arena, "{s}:{s},", .{ f.str("name"), typeSig(db, f.typeNode("signature")) }) catch @panic("oom");
+                    out.print(arena, "{s}:{s},", .{ f.str("name"), typeSig(db, f.typeNode("signature")) }) catch oom.fail();
                 }
             }
-            for (db.children[td]) |kid| out.print(arena, "nested:{s}:{s},", .{ db.short[kid], declarationSignature(db, kid) }) catch @panic("oom");
-            out.append(arena, '}') catch @panic("oom");
+            for (db.children[td]) |kid| out.print(arena, "nested:{s}:{s},", .{ db.short[kid], declarationSignature(db, kid) }) catch oom.fail();
+            out.append(arena, '}') catch oom.fail();
             break :blk out.items;
         },
         .com => blk: {
             var out: std.ArrayList(u8) = .empty;
-            out.appendSlice(arena, "com;representation=optional-pointer;callconv=per-method;projected=per-method;vtable{") catch @panic("oom");
-            if (db.iface_base.get(td)) |bn| out.print(arena, "base:{s}.{s},", .{ bn.ns, bn.name }) catch @panic("oom");
+            out.appendSlice(arena, "com;representation=optional-pointer;callconv=per-method;projected=per-method;vtable{") catch oom.fail();
+            if (db.iface_base.get(td)) |bn| out.print(arena, "base:{s}.{s},", .{ bn.ns, bn.name }) catch oom.fail();
             const mr = db.methodsOf(td);
             var mi = mr.start;
             while (mi < mr.limit) : (mi += 1) {
@@ -1587,9 +1591,9 @@ fn declarationSignature(db: *lower.Db, td: u32) []const u8 {
                 out.print(arena, "{s}:{s};callconv={s}/{d};projected={s},", .{
                     mn,                            methodSigText(db, &sig), sig.calling_convention_name, sig.calling_convention,
                     comCallconv(db, td, mn, &sig),
-                }) catch @panic("oom");
+                }) catch oom.fail();
             }
-            out.appendSlice(arena, "}}") catch @panic("oom");
+            out.appendSlice(arena, "}}") catch oom.fail();
             break :blk out.items;
         },
         .skip => "skipped",
@@ -1605,12 +1609,12 @@ fn delegateCallconv(db: *lower.Db, td: u32) []const u8 {
 
 fn aggregateSignature(arena: std.mem.Allocator, variants: []const ApiVariant) []const u8 {
     var out: std.ArrayList(u8) = .empty;
-    out.appendSlice(arena, "variants{") catch @panic("oom");
+    out.appendSlice(arena, "variants{") catch oom.fail();
     for (variants, 0..) |v, i| {
-        if (i > 0) out.append(arena, '|') catch @panic("oom");
-        out.print(arena, "arch={s};{s}", .{ v.arch, v.signature }) catch @panic("oom");
+        if (i > 0) out.append(arena, '|') catch oom.fail();
+        out.print(arena, "arch={s};{s}", .{ v.arch, v.signature }) catch oom.fail();
     }
-    out.append(arena, '}') catch @panic("oom");
+    out.append(arena, '}') catch oom.fail();
     return out.items;
 }
 
@@ -1627,12 +1631,12 @@ fn makeVariants(db: *lower.Db, rows: []const u32, comptime kind: enum { type, fu
             .function => blk: {
                 const m = db.rowAt(.MethodDef, row);
                 const im = db.rowAt(.ImplMap, db.impl_map.get(row).?);
-                const raw: u3 = @intCast(im.uint("attributes") & 7);
-                break :blk std.fmt.allocPrint(db.arena, "{s};import={s}/{s};callconv=ImplMap/{d};projected={s}", .{
+                const raw = overrides.implMapCallconv(im.uint("attributes"));
+                break :blk std.fmt.allocPrint(db.arena, "{s};import={s}/{s};callconv=ImplMap/{s};projected={s}", .{
                     methodSigText(db, &m.methodSig("signature")),                                                                   im.str("importName"),
-                    if (db.bundle.globalHandle(im.handle("importScope"))) |sid| db.bundle.row(.ModuleRef, sid).str("name") else "", raw,
+                    if (db.bundle.globalHandle(im.handle("importScope"))) |sid| db.bundle.row(.ModuleRef, sid).str("name") else "", @tagName(raw),
                     overrides.callconvFromImplMap(raw),
-                }) catch @panic("oom");
+                }) catch oom.fail();
             },
             .constant => blk: {
                 const f = db.rowAt(.Field, row);
@@ -1641,7 +1645,7 @@ fn makeVariants(db: *lower.Db, rows: []const u32, comptime kind: enum { type, fu
                 break :blk std.fmt.allocPrint(db.arena, "{s}={d};valueKind={s};width={d};signed={s}", .{
                     typeSig(db, f.typeNode("signature")),           md.constUnsigned(v), @tagName(v.tag), constWidthBits(v, 32),
                     if (constSigned(v, false)) "true" else "false",
-                }) catch @panic("oom");
+                }) catch oom.fail();
             },
         };
         const arch = try std.fmt.allocPrint(db.arena, "{d}", .{mask});
@@ -1665,7 +1669,7 @@ fn makeVariants(db: *lower.Db, rows: []const u32, comptime kind: enum { type, fu
 }
 
 fn jsonString(arena: std.mem.Allocator, s: []const u8) []const u8 {
-    return std.fmt.allocPrint(arena, "\"{s}\"", .{zigStringInner(arena, s)}) catch @panic("oom");
+    return std.fmt.allocPrint(arena, "\"{s}\"", .{zigStringInner(arena, s)}) catch oom.fail();
 }
 
 fn buildApiDecls(db: *lower.Db) ![]ApiDecl {
@@ -1817,11 +1821,128 @@ pub const EmitResult = struct {
     stats: Stats,
 };
 
+/// Distinguishes concurrent staging directories on the same destination.
+///
+/// The awake clock is monotonic but not unique across processes, so a
+/// process-local counter is mixed in. Two runs that pick the same staging
+/// name would both write into the same directory, which is the one failure
+/// mode this uniqueness exists to prevent.
+var staging_counter = std.atomic.Value(u32).init(0);
+
+fn uniqueSuffix(io: std.Io) u64 {
+    const n = staging_counter.fetchAdd(1, .monotonic);
+    const stamp = std.Io.Timestamp.now(io, .awake).nanoseconds;
+    const stamp_bits: u64 = @bitCast(@as(i64, @intCast(stamp)));
+    return stamp_bits ^ (@as(u64, n) *% 0x9E3779B97F4A7C15);
+}
+
+/// A staging directory that replaces the destination only after generation
+/// fully succeeded.
+///
+/// The generator writes ~700 files and ~90 MB per run. Writing them straight
+/// into the destination means a failure half-way through leaves a tree that
+/// mixes the previous generation with the new one: the old namespaces are
+/// already deleted, some new ones are missing, and the result looks like a
+/// complete library while being neither the old nor the new one.
+///
+/// Instead the generator renders into a staging directory next to the
+/// destination and swaps it in with a single rename once every file is
+/// written and every diagnostic is known. A failed run therefore leaves the
+/// previous output untouched.
+const Staging = struct {
+    /// Directory the staged tree is written to.
+    path: []const u8,
+    /// Directory the staged tree replaces.
+    destination: []const u8,
+    /// Directory the previous output is moved aside to, if it existed.
+    backup: ?[]const u8 = null,
+    io: std.Io,
+    committed: bool = false,
+
+    /// Remove staging directories left behind by a crashed earlier run.
+    ///
+    /// A killed generator cannot clean up after itself, so its staging
+    /// directory survives. Removing the stale ones keeps repeated failed runs
+    /// from filling the output directory with ~90 MB trees each.
+    fn cleanStale(arena: std.mem.Allocator, io: std.Io, destination: []const u8) void {
+        const parent = std.fs.path.dirname(destination) orelse ".";
+        const leaf = std.fs.path.basename(destination);
+        if (leaf.len == 0) return;
+        const prefix = std.fmt.allocPrint(arena, "{s}.staging-", .{leaf}) catch return;
+        var dir = std.Io.Dir.cwd().openDir(io, parent, .{ .iterate = true }) catch return;
+        defer dir.close(io);
+        var it = dir.iterate();
+        while (it.next(io) catch null) |entry| {
+            if (entry.kind != .directory) continue;
+            if (!std.mem.startsWith(u8, entry.name, prefix)) continue;
+            dir.deleteTree(io, entry.name) catch {};
+        }
+    }
+
+    fn create(arena: std.mem.Allocator, io: std.Io, destination: []const u8) !Staging {
+        // The staging directory must share a parent with the destination so the
+        // final rename stays within one volume and is therefore atomic.
+        const parent = std.fs.path.dirname(destination) orelse ".";
+        const leaf = std.fs.path.basename(destination);
+        if (leaf.len == 0) return error.InvalidDestination;
+        cleanStale(arena, io, destination);
+        const unique = try std.fmt.allocPrint(arena, "{s}.staging-{x}", .{ leaf, uniqueSuffix(io) });
+        const path = try std.fmt.allocPrint(arena, "{s}/{s}", .{ parent, unique });
+        try std.Io.Dir.cwd().createDirPath(io, path);
+        return .{ .path = path, .destination = destination, .io = io };
+    }
+
+    /// Swap the staged tree in for the destination.
+    ///
+    /// The previous output is renamed aside first so the swap is a single
+    /// directory rename. If that rename fails the previous output is restored,
+    /// so the destination is never left missing.
+    fn commit(self: *Staging, arena: std.mem.Allocator) !void {
+        const cwd = std.Io.Dir.cwd();
+        const destination_exists = blk: {
+            cwd.access(self.io, self.destination, .{}) catch |err| switch (err) {
+                error.FileNotFound => break :blk false,
+                else => return err,
+            };
+            break :blk true;
+        };
+
+        if (destination_exists) {
+            const parent = std.fs.path.dirname(self.destination) orelse ".";
+            const leaf = std.fs.path.basename(self.destination);
+            const backup = try std.fmt.allocPrint(arena, "{s}/{s}.backup-{x}", .{
+                parent,
+                leaf,
+                uniqueSuffix(self.io),
+            });
+            try cwd.rename(self.destination, cwd, backup, self.io);
+            self.backup = backup;
+        }
+
+        cwd.rename(self.path, cwd, self.destination, self.io) catch |err| {
+            // The swap failed. Put the previous output back so the destination
+            // is never missing because of a failed generation.
+            if (self.backup) |backup| {
+                cwd.rename(backup, cwd, self.destination, self.io) catch {};
+            }
+            return err;
+        };
+        self.committed = true;
+
+        if (self.backup) |backup| {
+            cwd.deleteTree(self.io, backup) catch {};
+        }
+    }
+
+    /// Remove the staged tree. A no-op once the tree was committed.
+    fn discard(self: *Staging) void {
+        if (self.committed) return;
+        std.Io.Dir.cwd().deleteTree(self.io, self.path) catch {};
+    }
+};
+
 pub fn generate(arena: std.mem.Allocator, io: std.Io, db: *lower.Db, opts: Options) !Stats {
     var stats: Stats = .{};
-    const src_dir = try std.fmt.allocPrint(arena, "{s}/src", .{opts.out_dir});
-    const win32_dir = try std.fmt.allocPrint(arena, "{s}/win32", .{src_dir});
-    std.Io.Dir.cwd().deleteTree(io, win32_dir) catch {};
     for (0..db.bundle.count(.TypeDef)) |i| {
         if (db.parent[i] == null and db.kind[i] == .skip) stats.skipped_types += 1;
     }
@@ -1831,18 +1952,41 @@ pub fn generate(arena: std.mem.Allocator, io: std.Io, db: *lower.Db, opts: Optio
     const saved_pointer_bytes = db.pointer_bytes;
     defer db.pointer_bytes = saved_pointer_bytes;
     db.pointer_bytes = 4;
-    for (db.namespaces) |*nsi| {
-        try emitNamespace(arena, io, db, nsi, opts, &stats);
-        try emitLayoutAssertions(arena, io, db, nsi, opts);
+
+    // Render into a staging directory. Nothing in the destination is touched
+    // until the whole tree has been written and every diagnostic is known.
+    var staging = try Staging.create(arena, io, opts.out_dir);
+    defer staging.discard();
+
+    var staged_opts = opts;
+    staged_opts.out_dir = staging.path;
+    // The destination's `src/win32` tree is replaced wholesale by the staged
+    // one, so the stale tree does not need to be deleted up front.
+    {
+        const src_dir = try std.fmt.allocPrint(arena, "{s}/src", .{staging.path});
+        const win32_dir = try std.fmt.allocPrint(arena, "{s}/win32", .{src_dir});
+        std.Io.Dir.cwd().deleteTree(io, win32_dir) catch {};
     }
-    try emitRoot(arena, io, db, opts);
+
+    for (db.namespaces) |*nsi| {
+        try emitNamespace(arena, io, db, nsi, staged_opts, &stats);
+        try emitLayoutAssertions(arena, io, db, nsi, staged_opts);
+    }
+    try emitRoot(arena, io, db, staged_opts);
 
     // Pure Zig library tree only: no build files, docs, license, or in-tree reports.
     const runtime = try std.Io.Dir.cwd().readFileAlloc(io, opts.runtime_file, arena, .unlimited);
-    try writeOut(arena, io, opts.out_dir, "src/zig.zig", runtime);
+    try writeOut(arena, io, staging.path, "src/zig.zig", runtime);
 
+    // The reports describe the generated tree, so they are written only after
+    // the tree is complete. They live outside the library tree and are
+    // replaced in place.
     if (opts.api_report) |path| try writeApiReport(arena, io, path, db);
     if (opts.generation_report) |path| try writeGenerationReport(arena, io, path, db, stats);
+
+    // A failed run must not replace a good tree with a partial one.
     if (db.failures != 0) return error.UnresolvedNamedType;
+
+    try staging.commit(arena);
     return stats;
 }
