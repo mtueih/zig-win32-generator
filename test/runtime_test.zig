@@ -79,6 +79,11 @@ fn testComRuntime() !void {
 }
 
 pub fn main() !void {
+    const CommFlags = win32.devices.communication.PURGE_COMM_FLAGS;
+    const flags = CommFlags.fromInt(0x3);
+    if (flags.toInt() != 0x3 or !flags.contains(CommFlags.fromInt(0x1))) return error.BadFlagConversion;
+    if (flags.unionWith(CommFlags.fromInt(0x4)).toInt() != 0x7) return error.BadFlagUnion;
+
     const pid = win32.system.threading.GetCurrentProcessId();
     if (pid == 0) return error.BadProcessId;
 

@@ -176,6 +176,11 @@ fn emitEnum(db: *lower.Db, td: u32, prefix: []const u8, name: []const u8, indent
                 bit += run;
             }
         }
+        const uint_name = std.fmt.allocPrint(arena, "u{d}", .{info.bits}) catch oom.fail();
+        ww(buf, arena, "{s}    pub fn toInt(self: @This()) {s} {{ return @bitCast(self); }}\n", .{ indent, uint_name });
+        ww(buf, arena, "{s}    pub fn fromInt(value: {s}) @This() {{ return @bitCast(value); }}\n", .{ indent, uint_name });
+        ww(buf, arena, "{s}    pub fn unionWith(self: @This(), other: @This()) @This() {{ return fromInt(self.toInt() | other.toInt()); }}\n", .{indent});
+        ww(buf, arena, "{s}    pub fn contains(self: @This(), flags: @This()) bool {{ return (self.toInt() & flags.toInt()) == flags.toInt(); }}\n", .{indent});
         ww(buf, arena, "{s}}};\n", .{indent});
         return;
     }
@@ -721,6 +726,10 @@ fn renderConstantLine(r: *zigtype.Renderer, db: *lower.Db, fi: u32, field_type: 
                 };
                 const val: i128 = if (info.signed) @as(i128, signExtend(raw, @intCast(@max(bits, 1)))) else @as(i128, raw);
                 const eq = r.namedRef(db.ns[td], db.short[td]);
+                if (info.packed_flags) {
+                    const uint_name = std.fmt.allocPrint(arena, "u{d}", .{info.bits}) catch oom.fail();
+                    return .{ .name = name, .raw_name = raw_name, .key = key, .code = std.fmt.allocPrint(arena, "pub const {s} = {s}.fromInt(@as({s}, {d}));\n", .{ name, eq, uint_name, raw }) catch oom.fail() };
+                }
                 var member_name: ?[]const u8 = null;
                 for (info.members) |m| {
                     if (m.value == val) {
@@ -1521,7 +1530,6 @@ fn emitLayoutAssertions(
     try writeOut(arena, io, opts.out_dir, self_path, file.items);
 }
 
-
 /// The architecture guard around one layout prediction.
 const ArchGuard = struct {
     open: []const u8,
@@ -1943,10 +1951,10 @@ fn cTypeName(arena: std.mem.Allocator, ns: []const u8, name: []const u8) []const
     const foundation = "Windows.Win32.Foundation";
     if (std.mem.eql(u8, ns, foundation)) {
         const known = [_][]const u8{
-            "BOOL",  "BOOLEAN", "CHAR",  "PSTR",   "PWSTR",  "HRESULT", "HANDLE", "HINSTANCE",
-            "HWND",   "COLORREF", "DWORD", "LPSTR",  "LPWSTR", "LPCSTR", "LPCWSTR", "LPVOID",
-            "PVOID",  "UINT",    "ULONG", "LONG",   "INT",    "WCHAR",  "WORD",    "BYTE",
-            "SIZE_T", "FLOAT",  "INT64", "UINT64", "LPARAM", "WPARAM", "LRESULT",
+            "BOOL",   "BOOLEAN",  "CHAR",  "PSTR",   "PWSTR",  "HRESULT", "HANDLE",  "HINSTANCE",
+            "HWND",   "COLORREF", "DWORD", "LPSTR",  "LPWSTR", "LPCSTR",  "LPCWSTR", "LPVOID",
+            "PVOID",  "UINT",     "ULONG", "LONG",   "INT",    "WCHAR",   "WORD",    "BYTE",
+            "SIZE_T", "FLOAT",    "INT64", "UINT64", "LPARAM", "WPARAM",  "LRESULT",
         };
         for (known) |k| {
             if (std.mem.eql(u8, name, k)) return name;
@@ -2051,9 +2059,9 @@ fn declarationSignature(db: *lower.Db, td: u32) []const u8 {
             const pack = db.pack_map.get(td);
             const alignment = recordAlign(db, td, 0);
             out.print(arena, "extern {s};layout={s};pack={s};union={s};align={d};alignmentSource={s};fields{{", .{
-                if (is_union) "union" else "struct",                                                     if (explicit) "explicit" else "sequential",
+                if (is_union) "union" else "struct",                                                  if (explicit) "explicit" else "sequential",
                 if (pack) |p| std.fmt.allocPrint(arena, "{d}", .{p}) catch oom.fail() else "default", if (is_union) "true" else "false",
-                alignment,                                                                               if (overrides.recordAlignment(db.ns[td], db.short[td]) != null) "audited-sdk" else "metadata",
+                alignment,                                                                            if (overrides.recordAlignment(db.ns[td], db.short[td]) != null) "audited-sdk" else "metadata",
             }) catch oom.fail();
             var fi = fr.start;
             while (fi < fr.limit) : (fi += 1) {
@@ -2300,10 +2308,10 @@ fn writeApiReport(arena: std.mem.Allocator, io: std.Io, path: []const u8, db: *l
 fn writeGenerationReport(arena: std.mem.Allocator, io: std.Io, path: []const u8, db: *lower.Db, stats: Stats) !void {
     var out: std.ArrayList(u8) = .empty;
     try out.print(arena, "{{\"namespaces\":{d},\"enums\":{d},\"records\":{d},\"coms\":{d},\"delegates\":{d},\"handles\":{d},\"aliases\":{d},\"functions\":{d},\"constants\":{d},\"archVariants\":{d},\"skippedTypes\":{d},\"collisions\":{d},\"warnings\":{d},\"attrDecodeFailures\":{d},\"unresolvedNamedTypes\":{d},\"diagnostics\":{s}}}\n", .{
-        db.namespaces.len, stats.enums, stats.records, stats.coms, stats.delegates,
-        stats.handles, stats.aliases, stats.functions, stats.constants,
-        stats.arch_variants, stats.skipped_types, stats.collisions, stats.warnings,
-        db.attrs.failed, db.failures, jsonString(arena, db.diag.items),
+        db.namespaces.len,                stats.enums,      stats.records,   stats.coms,      stats.delegates,
+        stats.handles,                    stats.aliases,    stats.functions, stats.constants, stats.arch_variants,
+        stats.skipped_types,              stats.collisions, stats.warnings,  db.attrs.failed, db.failures,
+        jsonString(arena, db.diag.items),
     });
     if (std.mem.lastIndexOfScalar(u8, path, '/')) |slash| try std.Io.Dir.cwd().createDirPath(io, path[0..slash]);
     try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = out.items });
