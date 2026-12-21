@@ -244,127 +244,127 @@ internal static class ConstantWriter
             switch (typeCode)
             {
                 case 2: // Boolean
-                {
-                    RequireLength(blobLength, 1, typeName);
-                    byte raw = br.ReadByte();
-                    if (raw != 0 && raw != 1)
                     {
-                        throw new ExporterException($"invalid Boolean constant payload byte 0x{raw:X2}");
-                    }
-                    PrimitiveValues.WriteBool(w, raw == 1);
-                    break;
-                }
-                case 3: // Char
-                {
-                    RequireLength(blobLength, 2, typeName);
-                    byte[] bytes = br.ReadBytes(2);
-                    char c = (char)BinaryPrimitives.ReadUInt16LittleEndian(bytes);
-                    PrimitiveValues.WriteChar(w, c);
-                    break;
-                }
-                case 4: // SByte
-                {
-                    RequireLength(blobLength, 1, typeName);
-                    sbyte v = br.ReadSByte();
-                    PrimitiveValues.WriteInteger(w, 4, 8, (byte)v, signed: true, emitValue: true);
-                    break;
-                }
-                case 5: // Byte
-                {
-                    RequireLength(blobLength, 1, typeName);
-                    PrimitiveValues.WriteInteger(w, 5, 8, br.ReadByte(), signed: false, emitValue: true);
-                    break;
-                }
-                case 6: // Int16
-                {
-                    RequireLength(blobLength, 2, typeName);
-                    short v = br.ReadInt16();
-                    PrimitiveValues.WriteInteger(w, 6, 16, (ushort)v, signed: true, emitValue: true);
-                    break;
-                }
-                case 7: // UInt16
-                {
-                    RequireLength(blobLength, 2, typeName);
-                    PrimitiveValues.WriteInteger(w, 7, 16, br.ReadUInt16(), signed: false, emitValue: true);
-                    break;
-                }
-                case 8: // Int32
-                {
-                    RequireLength(blobLength, 4, typeName);
-                    int v = br.ReadInt32();
-                    PrimitiveValues.WriteInteger(w, 8, 32, (uint)v, signed: true, emitValue: true);
-                    break;
-                }
-                case 9: // UInt32
-                {
-                    RequireLength(blobLength, 4, typeName);
-                    PrimitiveValues.WriteInteger(w, 9, 32, br.ReadUInt32(), signed: false, emitValue: true);
-                    break;
-                }
-                case 10: // Int64
-                {
-                    RequireLength(blobLength, 8, typeName);
-                    long v = br.ReadInt64();
-                    PrimitiveValues.WriteInteger(w, 10, 64, (ulong)v, signed: true, emitValue: false);
-                    break;
-                }
-                case 11: // UInt64
-                {
-                    RequireLength(blobLength, 8, typeName);
-                    PrimitiveValues.WriteInteger(w, 11, 64, br.ReadUInt64(), signed: false, emitValue: false);
-                    break;
-                }
-                case 12: // Single
-                {
-                    RequireLength(blobLength, 4, typeName);
-                    byte[] bytes = br.ReadBytes(4);
-                    uint bits = BinaryPrimitives.ReadUInt32LittleEndian(bytes);
-                    PrimitiveValues.WriteFloat(w, 12, 32, bits);
-                    break;
-                }
-                case 13: // Double
-                {
-                    RequireLength(blobLength, 8, typeName);
-                    byte[] bytes = br.ReadBytes(8);
-                    ulong bits = BinaryPrimitives.ReadUInt64LittleEndian(bytes);
-                    PrimitiveValues.WriteFloat(w, 13, 64, bits);
-                    break;
-                }
-                case 14: // String
-                {
-                    byte[] bytes = br.ReadBytes(blobLength);
-                    if ((bytes.Length & 1) != 0)
-                    {
-                        throw new ExporterException($"String constant payload has odd byte length {bytes.Length}");
-                    }
-                    char[] chars = new char[bytes.Length / 2];
-                    for (int i = 0; i < chars.Length; i++)
-                    {
-                        chars[i] = (char)BinaryPrimitives.ReadUInt16LittleEndian(bytes.AsSpan(i * 2, 2));
-                    }
-                    PrimitiveValues.WriteString(w, new string(chars));
-                    break;
-                }
-                case 18: // NullReference
-                {
-                    if (blobLength == 4)
-                    {
-                        byte[] bytes = br.ReadBytes(4);
-                        foreach (byte b in bytes)
+                        RequireLength(blobLength, 1, typeName);
+                        byte raw = br.ReadByte();
+                        if (raw != 0 && raw != 1)
                         {
-                            if (b != 0)
+                            throw new ExporterException($"invalid Boolean constant payload byte 0x{raw:X2}");
+                        }
+                        PrimitiveValues.WriteBool(w, raw == 1);
+                        break;
+                    }
+                case 3: // Char
+                    {
+                        RequireLength(blobLength, 2, typeName);
+                        byte[] bytes = br.ReadBytes(2);
+                        char c = (char)BinaryPrimitives.ReadUInt16LittleEndian(bytes);
+                        PrimitiveValues.WriteChar(w, c);
+                        break;
+                    }
+                case 4: // SByte
+                    {
+                        RequireLength(blobLength, 1, typeName);
+                        sbyte v = br.ReadSByte();
+                        PrimitiveValues.WriteInteger(w, 4, 8, (byte)v, signed: true, emitValue: true);
+                        break;
+                    }
+                case 5: // Byte
+                    {
+                        RequireLength(blobLength, 1, typeName);
+                        PrimitiveValues.WriteInteger(w, 5, 8, br.ReadByte(), signed: false, emitValue: true);
+                        break;
+                    }
+                case 6: // Int16
+                    {
+                        RequireLength(blobLength, 2, typeName);
+                        short v = br.ReadInt16();
+                        PrimitiveValues.WriteInteger(w, 6, 16, (ushort)v, signed: true, emitValue: true);
+                        break;
+                    }
+                case 7: // UInt16
+                    {
+                        RequireLength(blobLength, 2, typeName);
+                        PrimitiveValues.WriteInteger(w, 7, 16, br.ReadUInt16(), signed: false, emitValue: true);
+                        break;
+                    }
+                case 8: // Int32
+                    {
+                        RequireLength(blobLength, 4, typeName);
+                        int v = br.ReadInt32();
+                        PrimitiveValues.WriteInteger(w, 8, 32, (uint)v, signed: true, emitValue: true);
+                        break;
+                    }
+                case 9: // UInt32
+                    {
+                        RequireLength(blobLength, 4, typeName);
+                        PrimitiveValues.WriteInteger(w, 9, 32, br.ReadUInt32(), signed: false, emitValue: true);
+                        break;
+                    }
+                case 10: // Int64
+                    {
+                        RequireLength(blobLength, 8, typeName);
+                        long v = br.ReadInt64();
+                        PrimitiveValues.WriteInteger(w, 10, 64, (ulong)v, signed: true, emitValue: false);
+                        break;
+                    }
+                case 11: // UInt64
+                    {
+                        RequireLength(blobLength, 8, typeName);
+                        PrimitiveValues.WriteInteger(w, 11, 64, br.ReadUInt64(), signed: false, emitValue: false);
+                        break;
+                    }
+                case 12: // Single
+                    {
+                        RequireLength(blobLength, 4, typeName);
+                        byte[] bytes = br.ReadBytes(4);
+                        uint bits = BinaryPrimitives.ReadUInt32LittleEndian(bytes);
+                        PrimitiveValues.WriteFloat(w, 12, 32, bits);
+                        break;
+                    }
+                case 13: // Double
+                    {
+                        RequireLength(blobLength, 8, typeName);
+                        byte[] bytes = br.ReadBytes(8);
+                        ulong bits = BinaryPrimitives.ReadUInt64LittleEndian(bytes);
+                        PrimitiveValues.WriteFloat(w, 13, 64, bits);
+                        break;
+                    }
+                case 14: // String
+                    {
+                        byte[] bytes = br.ReadBytes(blobLength);
+                        if ((bytes.Length & 1) != 0)
+                        {
+                            throw new ExporterException($"String constant payload has odd byte length {bytes.Length}");
+                        }
+                        char[] chars = new char[bytes.Length / 2];
+                        for (int i = 0; i < chars.Length; i++)
+                        {
+                            chars[i] = (char)BinaryPrimitives.ReadUInt16LittleEndian(bytes.AsSpan(i * 2, 2));
+                        }
+                        PrimitiveValues.WriteString(w, new string(chars));
+                        break;
+                    }
+                case 18: // NullReference
+                    {
+                        if (blobLength == 4)
+                        {
+                            byte[] bytes = br.ReadBytes(4);
+                            foreach (byte b in bytes)
                             {
-                                throw new ExporterException("NullReference constant payload must be empty or four zero bytes");
+                                if (b != 0)
+                                {
+                                    throw new ExporterException("NullReference constant payload must be empty or four zero bytes");
+                                }
                             }
                         }
+                        else if (blobLength != 0)
+                        {
+                            throw new ExporterException($"NullReference constant payload has unexpected length {blobLength}");
+                        }
+                        PrimitiveValues.WriteNull(w);
+                        break;
                     }
-                    else if (blobLength != 0)
-                    {
-                        throw new ExporterException($"NullReference constant payload has unexpected length {blobLength}");
-                    }
-                    PrimitiveValues.WriteNull(w);
-                    break;
-                }
                 default:
                     throw new ExporterException($"unsupported constant type code 0x{typeCode:X2} ({typeName}) at blobOffset 0x{blobOffset:X}");
             }
@@ -499,42 +499,42 @@ internal sealed class CustomAttributeValueWriter
 
             case NamedNode:
             case SerializedTypeNameNode:
-            {
-                PrimitiveTypeCode underlying = _provider.GetUnderlyingEnumType(type);
-                int underCode = (int)underlying;
-                w.WriteStartObject();
-                w.WriteString("kind", "enum");
-                Ir.Type(w, "type", type);
-                w.WritePropertyName("underlyingType");
-                w.WriteStartObject();
-                w.WriteNumber("code", underCode);
-                w.WriteString("name", ConstantTypeNames.PrimitiveName(underCode));
-                w.WriteEndObject();
-                w.WritePropertyName("value");
-                PrimitiveValues.WriteBoxedPrimitive(w, underCode, value);
-                w.WriteEndObject();
-                return;
-            }
+                {
+                    PrimitiveTypeCode underlying = _provider.GetUnderlyingEnumType(type);
+                    int underCode = (int)underlying;
+                    w.WriteStartObject();
+                    w.WriteString("kind", "enum");
+                    Ir.Type(w, "type", type);
+                    w.WritePropertyName("underlyingType");
+                    w.WriteStartObject();
+                    w.WriteNumber("code", underCode);
+                    w.WriteString("name", ConstantTypeNames.PrimitiveName(underCode));
+                    w.WriteEndObject();
+                    w.WritePropertyName("value");
+                    PrimitiveValues.WriteBoxedPrimitive(w, underCode, value);
+                    w.WriteEndObject();
+                    return;
+                }
 
             case WrapperNode { Kind: "szarray" } sz:
-            {
-                if (value is not ImmutableArray<CustomAttributeTypedArgument<TypeNode>> items)
                 {
-                    throw new ExporterException($"SZARRAY custom attribute argument: unexpected decoded value shape {value.GetType().Name}");
+                    if (value is not ImmutableArray<CustomAttributeTypedArgument<TypeNode>> items)
+                    {
+                        throw new ExporterException($"SZARRAY custom attribute argument: unexpected decoded value shape {value.GetType().Name}");
+                    }
+                    w.WriteStartObject();
+                    w.WriteString("kind", "array");
+                    Ir.Type(w, "elementType", sz.Element);
+                    w.WritePropertyName("items");
+                    w.WriteStartArray();
+                    foreach (CustomAttributeTypedArgument<TypeNode> item in items)
+                    {
+                        WriteCaValue(w, item.Type, item.Value);
+                    }
+                    w.WriteEndArray();
+                    w.WriteEndObject();
+                    return;
                 }
-                w.WriteStartObject();
-                w.WriteString("kind", "array");
-                Ir.Type(w, "elementType", sz.Element);
-                w.WritePropertyName("items");
-                w.WriteStartArray();
-                foreach (CustomAttributeTypedArgument<TypeNode> item in items)
-                {
-                    WriteCaValue(w, item.Type, item.Value);
-                }
-                w.WriteEndArray();
-                w.WriteEndObject();
-                return;
-            }
 
             default:
                 throw new ExporterException($"unsupported custom attribute argument type {EnumUnderlyingResolver.DescribeType(type)}");

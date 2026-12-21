@@ -496,33 +496,33 @@ internal sealed class EnumUnderlyingResolver
         switch (scope.Kind)
         {
             case HandleKind.TypeReference:
-            {
-                var outer = ResolveTypeReferenceCore(current, (TypeReferenceHandle)scope, visiting);
-                targetAssembly = outer.Assembly;
-                result = FindNested(targetAssembly, outer.Type, name, ns);
-                break;
-            }
+                {
+                    var outer = ResolveTypeReferenceCore(current, (TypeReferenceHandle)scope, visiting);
+                    targetAssembly = outer.Assembly;
+                    result = FindNested(targetAssembly, outer.Type, name, ns);
+                    break;
+                }
             case HandleKind.ModuleDefinition:
-            {
-                targetAssembly = current;
-                result = FindTopLevel(current, ns, name);
-                break;
-            }
+                {
+                    targetAssembly = current;
+                    result = FindTopLevel(current, ns, name);
+                    break;
+                }
             case HandleKind.AssemblyReference:
-            {
-                AssemblyReference ar = reader.GetAssemblyReference((AssemblyReferenceHandle)scope);
-                string refName = AssemblyLoader.Str(reader, ar.Name);
-                string refVersion = AssemblyLoader.FormatVersion(ar.Version);
-                string refCulture = AssemblyLoader.Str(reader, ar.Culture);
-                byte[] raw = AssemblyLoader.BlobBytes(reader, ar.PublicKeyOrToken);
-                bool hasPublicKey = ((int)ar.Flags & FlagPublicKey) != 0;
-                string refToken = hasPublicKey ? AssemblyLoader.ComputePublicKeyToken(raw) : AssemblyLoader.Hex(raw);
-                targetAssembly = FindAssembly(refName, refVersion, refCulture, refToken)
-                    ?? throw new ExporterException(
-                        $"cannot resolve TypeRef {Format(ns, name)}: AssemblyRef {refName}|{refVersion}|{(refCulture.Length == 0 ? "neutral" : refCulture)}|{refToken} is not among the input assemblies");
-                result = FindTopLevel(targetAssembly, ns, name);
-                break;
-            }
+                {
+                    AssemblyReference ar = reader.GetAssemblyReference((AssemblyReferenceHandle)scope);
+                    string refName = AssemblyLoader.Str(reader, ar.Name);
+                    string refVersion = AssemblyLoader.FormatVersion(ar.Version);
+                    string refCulture = AssemblyLoader.Str(reader, ar.Culture);
+                    byte[] raw = AssemblyLoader.BlobBytes(reader, ar.PublicKeyOrToken);
+                    bool hasPublicKey = ((int)ar.Flags & FlagPublicKey) != 0;
+                    string refToken = hasPublicKey ? AssemblyLoader.ComputePublicKeyToken(raw) : AssemblyLoader.Hex(raw);
+                    targetAssembly = FindAssembly(refName, refVersion, refCulture, refToken)
+                        ?? throw new ExporterException(
+                            $"cannot resolve TypeRef {Format(ns, name)}: AssemblyRef {refName}|{refVersion}|{(refCulture.Length == 0 ? "neutral" : refCulture)}|{refToken} is not among the input assemblies");
+                    result = FindTopLevel(targetAssembly, ns, name);
+                    break;
+                }
             case HandleKind.ModuleReference:
                 throw new ExporterException($"cannot resolve TypeRef {Format(ns, name)}: resolution scope is ModuleRef (multi-module assembly unsupported for enum decoding)");
             default:

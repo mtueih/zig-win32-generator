@@ -471,19 +471,19 @@ internal sealed class AssemblyExporter
                 switch (kind)
                 {
                     case MemberReferenceKind.Method:
-                    {
-                        w.WriteString("signatureKind", "method");
-                        MethodSignature<TypeNode> sig = mr.DecodeMethodSignature(_types, null);
-                        Ir.MethodSignature(w, "signature", MethodSignatureNode.From(sig));
-                        break;
-                    }
+                        {
+                            w.WriteString("signatureKind", "method");
+                            MethodSignature<TypeNode> sig = mr.DecodeMethodSignature(_types, null);
+                            Ir.MethodSignature(w, "signature", MethodSignatureNode.From(sig));
+                            break;
+                        }
                     case MemberReferenceKind.Field:
-                    {
-                        w.WriteString("signatureKind", "field");
-                        TypeNode type = mr.DecodeFieldSignature(_types, null);
-                        Ir.Type(w, "signature", type);
-                        break;
-                    }
+                        {
+                            w.WriteString("signatureKind", "field");
+                            TypeNode type = mr.DecodeFieldSignature(_types, null);
+                            Ir.Type(w, "signature", type);
+                            break;
+                        }
                     default:
                         throw new ExporterException($"unsupported MemberRef kind {(int)kind}");
                 }
@@ -707,39 +707,39 @@ internal sealed class AssemblyExporter
                 switch (kind)
                 {
                     case StandaloneSignatureKind.Method:
-                    {
-                        w.WriteString("signatureKind", "method");
-                        MethodSignature<TypeNode> ms = sig.DecodeMethodSignature(_types, null);
-                        Ir.MethodSignature(w, "signature", MethodSignatureNode.From(ms));
-                        w.WriteNumber("signatureBlobOffset", off);
-                        w.WriteNumber("signatureBlobLength", len);
-                        break;
-                    }
+                        {
+                            w.WriteString("signatureKind", "method");
+                            MethodSignature<TypeNode> ms = sig.DecodeMethodSignature(_types, null);
+                            Ir.MethodSignature(w, "signature", MethodSignatureNode.From(ms));
+                            w.WriteNumber("signatureBlobOffset", off);
+                            w.WriteNumber("signatureBlobLength", len);
+                            break;
+                        }
                     case StandaloneSignatureKind.LocalVariables:
-                    {
-                        BlobReader br = _r.GetBlobReader(sig.Signature);
-                        if (br.Length < 1)
                         {
-                            throw new ExporterException("local variable signature blob is empty");
+                            BlobReader br = _r.GetBlobReader(sig.Signature);
+                            if (br.Length < 1)
+                            {
+                                throw new ExporterException("local variable signature blob is empty");
+                            }
+                            int header = br.ReadByte();
+                            int callingConvention = header & 0x0F;
+                            ImmutableArray<TypeNode> locals = sig.DecodeLocalSignature(_types, null);
+                            w.WriteString("signatureKind", "locals");
+                            w.WriteNumber("header", header);
+                            w.WriteNumber("callingConvention", callingConvention);
+                            w.WriteString("callingConventionName", Ir.CallingConventionName(callingConvention));
+                            w.WritePropertyName("locals");
+                            w.WriteStartArray();
+                            foreach (TypeNode local in locals)
+                            {
+                                Ir.TypeValue(w, local);
+                            }
+                            w.WriteEndArray();
+                            w.WriteNumber("signatureBlobOffset", off);
+                            w.WriteNumber("signatureBlobLength", len);
+                            break;
                         }
-                        int header = br.ReadByte();
-                        int callingConvention = header & 0x0F;
-                        ImmutableArray<TypeNode> locals = sig.DecodeLocalSignature(_types, null);
-                        w.WriteString("signatureKind", "locals");
-                        w.WriteNumber("header", header);
-                        w.WriteNumber("callingConvention", callingConvention);
-                        w.WriteString("callingConventionName", Ir.CallingConventionName(callingConvention));
-                        w.WritePropertyName("locals");
-                        w.WriteStartArray();
-                        foreach (TypeNode local in locals)
-                        {
-                            Ir.TypeValue(w, local);
-                        }
-                        w.WriteEndArray();
-                        w.WriteNumber("signatureBlobOffset", off);
-                        w.WriteNumber("signatureBlobLength", len);
-                        break;
-                    }
                     default:
                         throw new ExporterException($"unsupported StandAloneSig kind {(int)kind}");
                 }
