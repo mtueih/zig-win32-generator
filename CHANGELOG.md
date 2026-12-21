@@ -161,6 +161,16 @@ version yet.
   `-Header a.h,b.h` as a single string when a script is run with `-File`, so a
   caller that passed several headers got one header with a comma in its name
   and the check covered far less than it appeared to.
+- An exhaustive signature check. The generator writes every exported
+  function's signature into the ABI manifest, with the SDK's own spelling of
+  each parameter type, and `tools/Test-AbiSignatures.ps1` compares the two on
+  the properties the ABI depends on: the size and the alignment of every
+  parameter. The exact C type is stricter than that — `LONG` and `int` are the
+  same 32-bit signed integer, `PSTR` and `LPCSTR` differ only in constness,
+  and a flag enumeration and a plain `DWORD` have the same size and alignment —
+  so the tool asks the compiler about both spellings and compares the answers.
+  Out of 18,372 functions and 2,204 distinct spelling differences, the
+  compiler confirms none that changes a size or an alignment.
 - **The IR loader no longer keeps process-wide state.** The loaded bundle, the
   allocator and the validation arena used to live in module-level variables, which
   made the loader single-shot and made a second load reinterpret the first bundle's

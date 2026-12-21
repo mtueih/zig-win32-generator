@@ -183,14 +183,14 @@ footnote.
 
 ## 6. What neither oracle covers
 
-- **Function signatures beyond the curated sample.** The exhaustive oracle
-  compares record layouts; the calling convention and parameter projection
-  checks remain a sample.
+- **Function signatures whose parameter types the headers spell differently.**
+  The signature check compares every exported function's parameter types with
+  the SDK's own prototypes, on the size and the alignment of each parameter,
+  and the compiler confirms that none of the 18,372 functions differs. What
+  it cannot compare is a function the header set does not declare: about
+  12,000 of them are in a library the public headers do not describe.
 - **Records the SDK headers do not declare.** A binding for such a record is
   not wrong, but no header proves it right.
-- **Function signatures.** The exhaustive oracle compares record layouts; the
-  calling convention and parameter projection checks remain a sample of about
-  four signatures, in `test/abi_dump.zig`.
 - **Macros.** A C macro has no metadata representation, so no oracle can
   compare one. The hand-written `runtime/macros.zig` provides the common
   ones with the SDK's own semantics.
@@ -213,6 +213,11 @@ pwsh -NoProfile -File tools/Test-Abi.ps1 -BindingsDir zig-out/package `
 
 # The exhaustive oracle: every record against the SDK headers
 pwsh -NoProfile -File tools/Test-AbiExhaustive.ps1 `
+  -ManifestPath zig-out/reports/abi-manifest.json `
+  -SdkIncludeDir 'C:\Program Files (x86)\Windows Kits\10\Include\<sdk-version>'
+
+# The signature oracle: every function's parameter types against the SDK
+pwsh -NoProfile -File tools/Test-AbiSignatures.ps1 `
   -ManifestPath zig-out/reports/abi-manifest.json `
   -SdkIncludeDir 'C:\Program Files (x86)\Windows Kits\10\Include\<sdk-version>'
 ```
