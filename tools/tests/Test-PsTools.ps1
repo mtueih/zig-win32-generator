@@ -12,7 +12,8 @@ $lock = & (Join-Path $toolsDir 'Get-Lock.ps1') -Path (Join-Path $repoRoot 'lock.
 $pinnedVersion = $lock.Win32metadataVersion
 $bindingVersion = $lock.BindingVersion
 $pinnedHash = $lock.Win32metadataNupkgSha256
-$minZig = $lock.ZigVersion
+$anchorZig = $lock.ZigVersion
+$minZig = $lock.PackageMinimumZigVersion
 
 $script:TempRoots = [System.Collections.Generic.List[string]]::new()
 $script:Passed = 0
@@ -325,7 +326,7 @@ try {
             }
             [System.IO.File]::WriteAllText((Join-Path $lib 'LICENSE'), 'library-local license must not replace the repository license')
 
-            $pkgArgs = @('-LibraryDir', $lib, '-Name', 'toy', '-Version', '0.1.0', '-Fingerprint', '0x6705a76e0de2c94e', '-MinimumZigVersion', $minZig)
+            $pkgArgs = @('-LibraryDir', $lib, '-Name', 'toy', '-Version', '0.1.0', '-Fingerprint', '0x6705a76e0de2c94e')
             $out1 = Join-Path $root 'toy1'
             $out2 = Join-Path $root 'toy2'
             $first = Invoke-Tool 'New-ZigPackage.ps1' -Arguments ($pkgArgs + @('-OutputDir', $out1))
@@ -357,7 +358,7 @@ try {
             $manifest = $manifestText | ConvertFrom-Json
             Assert-Equal ([string]$manifest.bindingVersion) $bindingVersion 'manifest binding version mismatch'
             Assert-Equal ([string]$manifest.metadataVersion) $pinnedVersion 'manifest metadata version mismatch'
-            Assert-Equal ([string]$manifest.zigVersion) $minZig 'manifest Zig version mismatch'
+            Assert-Equal ([string]$manifest.zigVersion) $anchorZig 'manifest Zig version mismatch (anchor provenance)'
             Assert-Equal ([string]$manifest.nupkgSha256) $pinnedHash 'manifest nupkg hash mismatch'
             Assert-Equal ([int]$manifest.irSchemaVersion) 2 'manifest IR schema version mismatch'
             Assert-True ($manifestText -notmatch '(?i)generatedAt|timestamp|date') 'manifest must not contain a timestamp'

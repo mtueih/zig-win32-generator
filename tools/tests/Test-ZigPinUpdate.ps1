@@ -23,11 +23,21 @@ try {
     # Dry-run is an offline planning operation: it must not require the target
     # compiler to be installed and must not mutate the lock file.
     $beforeDry = [System.IO.File]::ReadAllText($testLock)
+    $originalFloor = [string](($beforeDry | ConvertFrom-Json).package_minimum_zig_version)
     $dryOutput = & pwsh -NoProfile -File $testScript -ZigVersion '0.18.0' -DryRun 2>&1
     if ($LASTEXITCODE -ne 0) { throw "dry-run failed: $($dryOutput -join "`n")" }
     $proposed = ($dryOutput -join "`n") | ConvertFrom-Json
     if ($proposed.zig_version -cne '0.18.0') { throw 'dry-run did not propose the requested Zig pin' }
+    if ([string]$proposed.package_minimum_zig_version -cne $originalFloor) { throw 'dry-run changed the package floor during a compatible upgrade' }
     if ([System.IO.File]::ReadAllText($testLock) -cne $beforeDry) { throw 'dry-run modified the lock file' }
+
+    # Raising the floor is an explicit compatibility decision, not an implicit
+    # consequence of moving the anchor to a newer compiler.
+    $floorOutput = & pwsh -NoProfile -File $testScript -ZigVersion '0.18.0' -PackageMinimumZigVersion '0.18.0' -DryRun 2>&1
+    if ($LASTEXITCODE -ne 0) { throw "explicit floor dry-run failed: $($floorOutput -join "`n")" }
+    $floorProposed = ($floorOutput -join "`n") | ConvertFrom-Json
+    if ([string]$floorProposed.package_minimum_zig_version -cne '0.18.0') { throw 'explicit floor dry-run did not propose the requested floor' }
+    if ([System.IO.File]::ReadAllText($testLock) -cne $beforeDry) { throw 'explicit floor dry-run modified the lock file' }
 
     # A fake target compiler reports the requested version and then fails the
     # unit step. The helper must restore the exact original bytes.

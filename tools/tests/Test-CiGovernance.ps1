@@ -75,7 +75,7 @@ Assert-Condition ($verify -match "cancel-in-progress:\s*\$\{\{ github.event_name
 Assert-Condition ($verify.Contains('tools/tests/Test-IrSchema.ps1')) 'verify must run the IR v2 schema test so the schema contract cannot silently rot'
 Assert-Condition ($verify.Contains('WIN32ZIG_PYTHON') -and $verify.Contains('actions/setup-python@' + $expectedPins['actions/setup-python'])) 'verify must pin the Python interpreter used by the IR schema test and expose it as WIN32ZIG_PYTHON'
 Assert-Condition ($verify.Contains('dotnet-version: ${{ steps.lock.outputs.dotnet_sdk_version }}') -and -not ($verify -match "dotnet-version:\s*'10\.0\.x'")) 'verify must use the locked .NET SDK version, not a floating 10.0.x'
-Assert-Condition ($verify.Contains('tools/tests/Test-PackageZigPin.ps1')) 'verify must assert the generated package pins the exact locked Zig version'
+Assert-Condition ($verify.Contains('tools/tests/Test-PackageZigPin.ps1')) 'verify must assert the generated package floor and anchor provenance'
 
 foreach ($name in $expectedPins.Keys) {
     $sha = $expectedPins[$name]
