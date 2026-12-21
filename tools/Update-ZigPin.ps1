@@ -13,6 +13,10 @@ or publishes a package.
 .PARAMETER ZigVersion
 Exact Zig version to pin, for example 0.18.0.
 
+.PARAMETER PackageMinimumZigVersion
+Optional compatibility floor for the generated package. It defaults to the
+current floor, so a compatible compiler upgrade does not raise it implicitly.
+
 .PARAMETER DryRun
 Print the proposed lock file without changing files or running verification.
 
@@ -22,6 +26,7 @@ pwsh -NoProfile -File tools/Update-ZigPin.ps1 -ZigVersion 0.18.0
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $true)][string]$ZigVersion,
+    [string]$PackageMinimumZigVersion,
     [switch]$DryRun
 )
 
@@ -42,12 +47,30 @@ if (-not (Test-Path -LiteralPath $LockPath -PathType Leaf)) {
 $originalText = [System.IO.File]::ReadAllText($LockPath)
 $lock = $originalText | ConvertFrom-Json
 $oldVersion = [string]$lock.zig_version
-if ($oldVersion -ceq $ZigVersion) {
+$oldFloor = [string]$lock.package_minimum_zig_version
+if ([string]::IsNullOrWhiteSpace($oldFloor)) {
+    throw 'lock.json is missing package_minimum_zig_version'
+}
+$newFloor = if ([string]::IsNullOrWhiteSpace($PackageMinimumZigVersion)) {
+    $oldFloor
+} else {
+    $PackageMinimumZigVersion
+}
+if ($newFloor -notmatch '^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?$') {
+    throw "invalid package minimum Zig version: $newFloor"
+}
+$newFloorRelease = ($newFloor -split '-')[0]
+$newAnchorRelease = ($ZigVersion -split '-')[0]
+if ([version]$newFloorRelease -gt [version]$newAnchorRelease) {
+    throw "package floor '$newFloor' would be newer than the requested anchor '$ZigVersion'"
+}
+if ($oldVersion -ceq $ZigVersion -and $newFloor -ceq $oldFloor) {
     Write-Output "lock.json already pins Zig $ZigVersion"
     exit 0
 }
 
 $lock.zig_version = $ZigVersion
+$lock.package_minimum_zig_version = $newFloor
 $updatedText = ($lock | ConvertTo-Json -Depth 10) + "`n"
 if ($DryRun) {
     Write-Output $updatedText
@@ -78,7 +101,8 @@ try {
         Pop-Location
     }
 
-    Write-Output "Zig pin updated: $oldVersion -> $ZigVersion"
+    $floorNote = if ($newFloor -ceq $oldFloor) { "package floor unchanged at $newFloor" } else { "package floor changed $oldFloor -> $newFloor" }
+    Write-Output "Zig pin updated: $oldVersion -> $ZigVersion; $floorNote"
 } catch {
     if ($updated) {
         [System.IO.File]::WriteAllText($LockPath, $originalText, $Utf8NoBom)

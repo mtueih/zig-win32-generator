@@ -50,6 +50,7 @@ $lock = & (Join-Path $PSScriptRoot 'Get-Lock.ps1') -Path $LockPath
 $metadataVersion = $lock.Win32metadataVersion
 $nupkgSha256 = $lock.Win32metadataNupkgSha256
 $zigVersion = $lock.ZigVersion
+$packageFloor = $lock.PackageMinimumZigVersion
 
 $null = New-Item -ItemType Directory -Path $ReportDir -Force
 
@@ -84,7 +85,7 @@ if (-not $SkipPackage) {
     & (Join-Path $PSScriptRoot 'New-ZigPackage.ps1') `
         -LibraryDir $LibraryDir -OutputDir $PackageDir `
         -Name 'win32' -Version $lock.BindingVersion `
-        -Fingerprint '0xb50ba1d100000001' -MinimumZigVersion $zigVersion `
+        -Fingerprint '0xb50ba1d100000001' -MinimumZigVersion $packageFloor `
         -IrDir $IrDir -LockPath $LockPath
 }
 

@@ -9,6 +9,7 @@ pub fn build(b: *std.Build) void {
     const Lock = struct {
         binding_version: []const u8,
         zig_version: []const u8,
+        package_minimum_zig_version: []const u8,
         dotnet_sdk_version: ?[]const u8 = null,
         win32metadata_version: []const u8,
         win32metadata_nupkg_sha256: []const u8,
@@ -32,6 +33,17 @@ pub fn build(b: *std.Build) void {
     if (builtin.zig_version.order(v) != .eq) {
         std.debug.print("zig version {s} is required (see lock.json)\n", .{required});
         @panic("unsupported Zig version");
+    }
+    // The package floor describes compatibility of the generated sources. It
+    // may be older than the generator anchor, but never newer than it.
+    const floor_text = parsed.value.package_minimum_zig_version;
+    const floor = std.SemanticVersion.parse(floor_text) catch {
+        std.debug.print("invalid package_minimum_zig_version in lock.json\n", .{});
+        @panic("invalid lock.json");
+    };
+    if (floor.order(v) == .gt) {
+        std.debug.print("package_minimum_zig_version {s} is newer than the pinned zig_version {s}\n", .{ floor_text, required });
+        @panic("invalid lock.json");
     }
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});

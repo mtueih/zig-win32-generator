@@ -152,7 +152,7 @@ if ($Determinism) {
         & (Join-Path $PSScriptRoot 'New-ZigPackage.ps1') `
             -LibraryDir $other -OutputDir $otherPackage -Name 'win32' `
             -Version $lock.BindingVersion -Fingerprint '0xb50ba1d100000001' `
-            -MinimumZigVersion $lock.ZigVersion -IrDir $irDir
+            -MinimumZigVersion $lock.PackageMinimumZigVersion -IrDir $irDir
         & (Join-Path $PSScriptRoot 'Test-PackageHygiene.ps1') -PackageDir $otherPackage | Out-Null
         Compare-PackageTrees -A $packageDir -B $otherPackage
     } finally {

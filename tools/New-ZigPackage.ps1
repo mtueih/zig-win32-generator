@@ -16,7 +16,8 @@ param(
     [Parameter(Mandatory = $true)]
     [string]$Fingerprint,
 
-    [Parameter(Mandatory = $true)]
+    # Optional override. The default is the locked package floor, so the
+    # pipeline and the tests cannot drift away from lock.json.
     [string]$MinimumZigVersion,
 
     [string]$IrDir,
@@ -141,9 +142,6 @@ $versionPattern = '^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]
 if ($Version -notmatch $versionPattern) {
     throw "invalid package version '$Version': expected semantic version"
 }
-if ($MinimumZigVersion -notmatch '^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?$') {
-    throw "invalid minimum Zig version '$MinimumZigVersion': expected semantic version"
-}
 if ($Fingerprint -notmatch '^(?:0[xX][0-9A-Fa-f]+|[0-9]+)$') {
     throw "invalid fingerprint '$Fingerprint': expected a decimal or 0x hexadecimal integer literal"
 }
@@ -154,6 +152,19 @@ $lock = & (Join-Path $PSScriptRoot 'Get-Lock.ps1') -Path $LockPath
 $metadataVersion = [string]$lock.Win32metadataVersion
 $nupkgSha256 = [string]$lock.Win32metadataNupkgSha256
 $zigVersion = [string]$lock.ZigVersion
+$packageFloor = if ([string]::IsNullOrWhiteSpace($MinimumZigVersion)) {
+    [string]$lock.PackageMinimumZigVersion
+} else {
+    $MinimumZigVersion
+}
+if ($packageFloor -notmatch '^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?$') {
+    throw "invalid minimum Zig version '$packageFloor': expected semantic version"
+}
+$packageFloorRelease = ($packageFloor -split '-')[0]
+$anchorRelease = ($zigVersion -split '-')[0]
+if ([version]$packageFloorRelease -gt [version]$anchorRelease) {
+    throw "minimum Zig version '$packageFloor' is newer than the locked anchor '$zigVersion'"
+}
 if ($Version -ne [string]$lock.BindingVersion) {
     throw "Version '$Version' does not match binding_version '$($lock.BindingVersion)' in lock.json"
 }
@@ -206,12 +217,15 @@ if ($outputPath.StartsWith($sourcePrefix, [System.StringComparison]::OrdinalIgno
 
 $encoding = [System.Text.UTF8Encoding]::new($false)
 try {
-    $buildText = Render-Template -Path $buildTemplatePath -Tokens @{ NAME = $Name }
+    $buildText = Render-Template -Path $buildTemplatePath -Tokens @{
+        NAME                = $Name
+        MINIMUM_ZIG_VERSION = $packageFloor
+    }
     $zonText = Render-Template -Path $zonTemplatePath -Tokens @{
         NAME                = $Name
         VERSION             = $Version
         FINGERPRINT         = $fingerprintLiteral
-        MINIMUM_ZIG_VERSION = $MinimumZigVersion
+        MINIMUM_ZIG_VERSION = $packageFloor
     }
     [System.IO.File]::WriteAllText((Join-Path $stagingPath 'build.zig'), $buildText, $encoding)
     [System.IO.File]::WriteAllText((Join-Path $stagingPath 'build.zig.zon'), $zonText, $encoding)
