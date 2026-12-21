@@ -89,13 +89,15 @@ dotnet run --project exporter/WinmdExporter -c Release -- `
 pwsh -NoProfile -File tools/New-ZigPackage.ps1 `
   -LibraryDir zig-out/library -OutputDir zig-out/package `
   -Name win32 -Version 0.1.0 `
-  -Fingerprint 0xb50ba1d100000001 -MinimumZigVersion 0.17.1 `
+  -Fingerprint 0xb50ba1d100000001 `
   -IrDir zig-out/ir
 ```
 
 它复制 `src`，补充 `build.zig`/`build.zig.zon`/`win32-manifest.json`，并写入仓库 `LICENSE` 与 `THIRD-PARTY-NOTICES.md`。打包器不依赖 Win32 知识。
 
-package 的 `build.zig` 会强制校验**精确**的 Zig 版本：它从 `win32-manifest.json` 读取 `zigVersion`，版本不符即拒绝构建。`build.zig.zon` 里的 `minimum_zig_version` 只是包管理器的下限；更新的 Zig 可能改变布局规则，因此生成的源码树只在被验证过的那个版本上可信。升级编译器时，先安装并选中目标 Zig，再运行 `pwsh -NoProfile -File tools/Update-ZigPin.ps1 -ZigVersion <版本>`；若单元或 quick 验证失败，脚本会恢复原 lock 文件。
+包内携带两个职责不同的 Zig 版本。**锚定版本**（`lock.json` 的 `zig_version`，记录在 `win32-manifest.json` 的 `zigVersion`）是生成并验证绑定时使用的精确编译器；它随每次通过验证的升级而递增，属于溯源信息，不是构建约束。**兼容下限**（`lock.json` 的 `package_minimum_zig_version`，写入包 `build.zig.zon` 的 `minimum_zig_version`）是生成源码已知可解析的最老编译器；包的 `build.zig` 只拒绝低于下限的编译器，并在构建编译器与锚定版本不同时打印提示，因为源码树里的 comptime 布局断言会在实际构建的编译器上重新验证 ABI。
+
+兼容升级只移动锚定版本、不动下限；只有当 Zig 版本变化影响生成源码可解析的语法时，才显式通过 `-PackageMinimumZigVersion` 抬升下限。`New-ZigPackage.ps1` 的 `-MinimumZigVersion` 仅用于本地覆盖，流水线始终传入锁定下限。升级编译器时，先安装并选中目标 Zig，再运行 `pwsh -NoProfile -File tools/Update-ZigPin.ps1 -ZigVersion <版本>`；脚本默认保留下限，若单元或 quick 验证失败会恢复原 lock 文件。
 
 ### 失败行为
 

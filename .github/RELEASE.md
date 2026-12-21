@@ -24,6 +24,10 @@ The single source of truth for the release version is `lock.json`:
   `build.zig.zon` `.version`.
 - `zig_version` — the exact Zig version the generator requires. The generator's
   `build.zig` panics unless `builtin.zig_version` equals this version exactly.
+- `package_minimum_zig_version` — the compatibility floor written into the
+  generated package's `build.zig.zon` `.minimum_zig_version`. It changes
+  explicitly when a Zig release changes what the generated sources can parse; a
+  compatible upgrade of the anchor leaves it unchanged.
 - `win32metadata_version` and `win32metadata_nupkg_sha256` — the pinned
   win32metadata nupkg.
 
@@ -51,8 +55,8 @@ Do not use a lightweight tag. Do not tag a commit whose `lock.json`
    has passed the independent `verify` check on that exact head SHA (see
    `.github/CI-GOVERNANCE.md`). No release from an unverified or unmerged commit.
 2. Read `lock.json` and record `binding_version`, `zig_version`,
-   `win32metadata_version`, and `win32metadata_nupkg_sha256`. These values are
-   what the release will carry.
+   `package_minimum_zig_version`, `win32metadata_version`, and
+   `win32metadata_nupkg_sha256`. These values are what the release will carry.
 3. Run the full verification on that exact commit:
    `pwsh -NoProfile -File tools/Invoke-Tests.ps1 -Determinism`
    and confirm it exits 0. Also run the IR schema and CI governance tests:
@@ -60,8 +64,10 @@ Do not use a lightweight tag. Do not tag a commit whose `lock.json`
    `pwsh -NoProfile -File tools/tests/Test-CiGovernance.ps1`.
 4. Build the release package exactly as CI does: run the pipeline so the package
    is generated into `zig-out/package`, then confirm the generated package's
-   `build.zig.zon` `.minimum_zig_version` equals `zig_version` exactly (the
-   workflow step `tools/tests/Test-PackageZigPin.ps1` enforces this).
+   `build.zig.zon` `.minimum_zig_version` equals `package_minimum_zig_version`,
+   does not exceed `zig_version`, and that `win32-manifest.json` records
+   `zig_version` (the workflow step `tools/tests/Test-PackageZigPin.ps1`
+   enforces this).
 5. Create the SHA-256 manifest of the package. Compute the hash of the package
    archive (or each packaged file) and write a `SHA256SUMS` file with one
    `<hash>  <filename>` line per entry. This manifest is what consumers verify

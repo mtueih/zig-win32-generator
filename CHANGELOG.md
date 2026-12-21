@@ -18,7 +18,13 @@ version yet.
   Windows runtime smoke test exercises conversion, union and containment.
 - `tools/Update-ZigPin.ps1` provides a controlled compiler-pin upgrade path:
   it requires the requested compiler to be selected, runs unit and quick
-  verification, and restores `lock.json` byte-for-byte if checks fail.
+  verification, and restores `lock.json` byte-for-byte if checks fail. It
+  preserves the package floor by default; `-PackageMinimumZigVersion` is
+  the explicit override when syntax compatibility changes.
+- `package_minimum_zig_version` in `lock.json` (currently `0.17.0`):
+  the compatibility floor for the generated package, separate from the exact
+  `zig_version` anchor, so a compatible compiler upgrade moves the anchor
+  without raising the floor.
 - CI runs Zig and .NET formatting checks, and the Zig-pin helper has dry-run
   and rollback tests.
 - ABI test compiler caches created as top-level `h/` and `tmp/` directories
@@ -36,8 +42,10 @@ version yet.
 - `tools/Test-PackageHygiene.ps1`, which asserts the exact set of package root
   entries, rejects build/test residue (cache directories, executables, PDBs, reparse
   points), and validates the manifest fields.
-- `tools/tests/Test-PackageZigPin.ps1`, which fails when the generated package
-  does not pin the exact locked Zig version.
+- `tools/tests/Test-PackageZigPin.ps1`, which fails unless the generated
+  package's `.minimum_zig_version` equals the locked package floor, the floor
+  does not exceed the locked anchor, and `win32-manifest.json` records the
+  anchor.
 - `.github/CI-GOVERNANCE.md`, documenting that branch protection, the required
   `verify` check, and human approval are configured by a repository administrator and
   are not created by a workflow file.
@@ -199,10 +207,14 @@ version yet.
   manifest from `lock.json`. It rejects a `-Version` that does not match
   `binding_version`, and it retries the directory rename that replaces an existing
   output instead of failing on a transient scanner lock.
-- The generated package now enforces the **exact** Zig version it was built with.
-  Its `build.zig` reads the recorded `zigVersion` and refuses to build on a
-  different compiler, because `minimum_zig_version` is only a floor and a newer Zig
-  can change layout rules.
+- The generated package now enforces a **compatibility floor** instead of an
+  exact Zig version. Its `build.zig` refuses only compilers older than
+  `package_minimum_zig_version` from `lock.json`, notes when the building
+  compiler differs from the recorded anchor, and relies on the comptime layout
+  assertions to re-verify the ABI; the anchor stays in `win32-manifest.json`
+  as provenance and keeps moving with every verified compiler upgrade, while
+  content differences come from the metadata pin and syntax differences from
+  the Zig pin.
 - The exporter now resolves every assembly-identity comparison through one matcher
   (`AssemblyIdentityMatcher`), so the simple-name, culture, public-key-token and
   version rules are stated once instead of being spelled out per call site.

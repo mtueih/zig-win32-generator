@@ -108,12 +108,14 @@ Packaging is a separate PowerShell tool:
 pwsh -NoProfile -File tools/New-ZigPackage.ps1 \
   -LibraryDir zig-out/library -OutputDir zig-out/package \
   -Name win32 -Version 0.1.0 \
-  -Fingerprint 0xb50ba1d100000001 -MinimumZigVersion 0.17.1
+  -Fingerprint 0xb50ba1d100000001
 ```
 
 It copies `src`, adds `build.zig`/`build.zig.zon`/`win32-manifest.json`, and includes the repository `LICENSE` and `THIRD-PARTY-NOTICES.md`. The manifest records the binding version, metadata version and Zig version triple, so a downstream consumer can tell exactly what produced the package. The package build files are Win32-agnostic.
 
-The package's `build.zig` enforces the **exact** Zig version the bindings were generated with: it reads the recorded `zigVersion` out of `win32-manifest.json` and refuses to build on a different compiler. `minimum_zig_version` in `build.zig.zon` is only a floor for the package manager; a newer Zig can change layout rules, so the generated tree is only trusted on the version it was verified against. To trial a compiler upgrade, install/select the desired Zig and run `pwsh -NoProfile -File tools/Update-ZigPin.ps1 -ZigVersion <version>`; the helper rolls back the pin if unit or quick verification fails.
+The package carries two Zig versions with different jobs. The **anchor** (`zig_version` in `lock.json`, recorded as `zigVersion` in `win32-manifest.json`) is the exact compiler the bindings were generated and verified with; it advances with every verified upgrade and is provenance, not a build constraint. The **floor** (`package_minimum_zig_version` in `lock.json`, written to `minimum_zig_version` in the package's `build.zig.zon`) is the oldest compiler the generated sources are known to parse. The package's `build.zig` refuses only compilers older than the floor and prints a note when the building compiler differs from the anchor, because the comptime layout assertions re-verify the ABI on whichever compiler builds the tree.
+
+A compatible upgrade moves the anchor and leaves the floor unchanged. Raise the floor explicitly with `-PackageMinimumZigVersion` only when a Zig release changes what the generated sources can parse. `-MinimumZigVersion` on `New-ZigPackage.ps1` is a local override; the pipeline passes the locked floor. To trial a compiler upgrade, install/select the desired Zig and run `pwsh -NoProfile -File tools/Update-ZigPin.ps1 -ZigVersion <version>`; the helper preserves the floor by default and rolls back the pin if unit or quick verification fails.
 
 ### Failure behaviour
 

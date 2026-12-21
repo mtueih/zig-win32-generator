@@ -51,22 +51,28 @@ External actions are pinned to full commit SHAs with their reviewed release tag
 in a comment. Dependabot proposes action updates weekly; those proposals receive
 the same independent verification and human review.
 
-## Exact-version constraints
+## Version policy: exact anchor, package floor
 
 The generator requires one exact Zig version. `build.zig` panics unless
 `builtin.zig_version` equals the `zig_version` pinned in `lock.json` exactly; a
 newer or older Zig is rejected, not merely warned about. This is deliberate: one
 exact version keeps generated output byte-for-byte reproducible.
 
-The generated package's `build.zig.zon` only declares `.minimum_zig_version`,
-which reads as "at least this version" and therefore under-constrains what
-actually works: a consumer could build the package with a Zig version newer than
-the pinned one even though the generator itself rejects that version. The
-constraint that actually works is the exact locked Zig version, and the `verify`
-workflow enforces it: the step `tools/tests/Test-PackageZigPin.ps1` fails the
-build when the generated package's `.minimum_zig_version` is not exactly the
-locked Zig version. `.github/RELEASE.md` documents this constraint for anyone
-cutting a release.
+The generated package follows a different rule, because it answers a different
+question. Its `build.zig.zon` declares `.minimum_zig_version` from
+`package_minimum_zig_version` in `lock.json` — the oldest compiler the
+generated sources are known to parse — and its `build.zig` refuses only
+compilers older than that floor, printing a note when the building compiler
+differs from the recorded anchor. The anchor stays in `win32-manifest.json`
+as provenance, and the comptime layout assertions re-verify the ABI on whichever
+compiler builds the tree. A compatible Zig upgrade moves the anchor and leaves
+the floor alone; the floor changes explicitly when syntax compatibility changes.
+The `zig-update` workflow preserves the floor for patch candidates, and
+`tools/Update-ZigPin.ps1` defaults to preserving it; `-PackageMinimumZigVersion`
+is the explicit override. The `verify` workflow keeps the two roles from
+drifting apart: `tools/tests/Test-PackageZigPin.ps1` fails unless the declared
+floor equals the locked floor, does not exceed the locked anchor, and the manifest
+records the anchor. `.github/RELEASE.md` documents the same constraint.
 
 The IR v2 JSON Schema contract (`schema/ir-v2.schema.json`) is executed in CI by
 `tools/tests/Test-IrSchema.ps1`, which the `verify` workflow runs with a pinned

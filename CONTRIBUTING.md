@@ -23,6 +23,9 @@ cached under `.cache/win32metadata`.
 
 `build.zig` refuses to build with any Zig other than the pinned version, because the
 exact compiler version is what keeps the generated output byte-for-byte reproducible.
+The generated package carries a separate compatibility floor,
+`package_minimum_zig_version` in `lock.json`: compatible upgrades move only
+the anchor, while the floor changes explicitly when syntax compatibility changes.
 
 ## 2. Repository layout
 
