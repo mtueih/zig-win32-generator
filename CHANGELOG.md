@@ -12,6 +12,18 @@ version yet.
 
 ### Added
 
+- Packed `[Flags]` projections now expose `toInt`, `fromInt`, `unionWith` and
+  `contains`, so callers can combine metadata flag sets and pass their exact
+  integer ABI representation without reimplementing bit operations. The
+  Windows runtime smoke test exercises conversion, union and containment.
+- `tools/Update-ZigPin.ps1` provides a controlled compiler-pin upgrade path:
+  it requires the requested compiler to be selected, runs unit and quick
+  verification, and restores `lock.json` byte-for-byte if checks fail.
+- CI runs Zig and .NET formatting checks, and the Zig-pin helper has dry-run
+  and rollback tests.
+- ABI test compiler caches created as top-level `h/` and `tmp/` directories
+  are ignored so a verification run does not dirty the repository.
+
 - `binding_version` in `lock.json` (currently `0.1.0`), so the binding version has a
   single source of truth next to the Zig and metadata pins. The package assembler
   rejects a `-Version` that does not match it.

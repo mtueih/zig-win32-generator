@@ -113,7 +113,7 @@ pwsh -NoProfile -File tools/New-ZigPackage.ps1 \
 
 It copies `src`, adds `build.zig`/`build.zig.zon`/`win32-manifest.json`, and includes the repository `LICENSE` and `THIRD-PARTY-NOTICES.md`. The manifest records the binding version, metadata version and Zig version triple, so a downstream consumer can tell exactly what produced the package. The package build files are Win32-agnostic.
 
-The package's `build.zig` enforces the **exact** Zig version the bindings were generated with: it reads the recorded `zigVersion` out of `win32-manifest.json` and refuses to build on a different compiler. `minimum_zig_version` in `build.zig.zon` is only a floor for the package manager; a newer Zig can change layout rules, so the generated tree is only trusted on the version it was verified against.
+The package's `build.zig` enforces the **exact** Zig version the bindings were generated with: it reads the recorded `zigVersion` out of `win32-manifest.json` and refuses to build on a different compiler. `minimum_zig_version` in `build.zig.zon` is only a floor for the package manager; a newer Zig can change layout rules, so the generated tree is only trusted on the version it was verified against. To trial a compiler upgrade, install/select the desired Zig and run `pwsh -NoProfile -File tools/Update-ZigPin.ps1 -ZigVersion <version>`; the helper rolls back the pin if unit or quick verification fails.
 
 ### Failure behaviour
 
@@ -156,6 +156,8 @@ pwsh -NoProfile -File tools/tests/Invoke-VerifyToolTests.ps1
 pwsh -NoProfile -File tools/tests/Test-CiGovernance.ps1
 pwsh -NoProfile -File tools/tests/Test-IrSchema.ps1
 pwsh -NoProfile -File tools/tests/Test-PackageZigPin.ps1
+pwsh -NoProfile -File tools/tests/Test-ZigPinUpdate.ps1
+pwsh -NoProfile -File tools/tests/Test-PackedFlags.ps1
 ```
 
 Equivalent Zig build steps: `zig build unit` (generator unit tests), `zig build test` (`-Quick`), `zig build check` (default), `zig build verify` (`-Determinism`).

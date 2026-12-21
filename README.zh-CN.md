@@ -95,7 +95,7 @@ pwsh -NoProfile -File tools/New-ZigPackage.ps1 `
 
 它复制 `src`，补充 `build.zig`/`build.zig.zon`/`win32-manifest.json`，并写入仓库 `LICENSE` 与 `THIRD-PARTY-NOTICES.md`。打包器不依赖 Win32 知识。
 
-package 的 `build.zig` 会强制校验**精确**的 Zig 版本：它从 `win32-manifest.json` 读取 `zigVersion`，版本不符即拒绝构建。`build.zig.zon` 里的 `minimum_zig_version` 只是包管理器的下限；更新的 Zig 可能改变布局规则，因此生成的源码树只在被验证过的那个版本上可信。
+package 的 `build.zig` 会强制校验**精确**的 Zig 版本：它从 `win32-manifest.json` 读取 `zigVersion`，版本不符即拒绝构建。`build.zig.zon` 里的 `minimum_zig_version` 只是包管理器的下限；更新的 Zig 可能改变布局规则，因此生成的源码树只在被验证过的那个版本上可信。升级编译器时，先安装并选中目标 Zig，再运行 `pwsh -NoProfile -File tools/Update-ZigPin.ps1 -ZigVersion <版本>`；若单元或 quick 验证失败，脚本会恢复原 lock 文件。
 
 ### 失败行为
 
@@ -133,6 +133,8 @@ pwsh -NoProfile -File tools/tests/Invoke-VerifyToolTests.ps1
 pwsh -NoProfile -File tools/tests/Test-CiGovernance.ps1
 pwsh -NoProfile -File tools/tests/Test-IrSchema.ps1
 pwsh -NoProfile -File tools/tests/Test-PackageZigPin.ps1
+pwsh -NoProfile -File tools/tests/Test-ZigPinUpdate.ps1
+pwsh -NoProfile -File tools/tests/Test-PackedFlags.ps1
 ```
 
 等价 Zig build 步骤：`zig build unit`（生成器单元测试）、`zig build test`（`-Quick`）、`zig build check`（默认）、`zig build verify`（`-Determinism`）。

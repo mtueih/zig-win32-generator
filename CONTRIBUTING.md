@@ -105,6 +105,7 @@ pwsh -NoProfile -File tools/tests/Test-PsTools.ps1
 pwsh -NoProfile -File tools/tests/Invoke-VerifyToolTests.ps1
 pwsh -NoProfile -File tools/tests/Test-CiGovernance.ps1
 pwsh -NoProfile -File tools/tests/Test-IrSchema.ps1
+pwsh -NoProfile -File tools/tests/Test-ZigPinUpdate.ps1
 ```
 
 These exercise the downloader, the nupkg expander, the package assembler, the API
