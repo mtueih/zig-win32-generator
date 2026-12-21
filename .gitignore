@@ -11,3 +11,7 @@ _regen/
 __pycache__/
 bin/
 obj/
+
+# Zig compiler cache and temp artifacts created by ABI oracle runs
+/h/
+/tmp/
