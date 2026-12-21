@@ -186,6 +186,14 @@ try {
         -ReportPath (Join-Path $root 'zig-out/reports/abi-exhaustive.json')
     if ($LASTEXITCODE -ne 0) { throw 'exhaustive ABI check failed' }
 
+    # The signature check compares every exported function's parameter types
+    # with the SDK's own prototypes, on the properties the ABI depends on:
+    # the size and the alignment of every parameter.
+    & (Join-Path $PSScriptRoot 'Test-AbiSignatures.ps1') `
+        -ManifestPath (Join-Path $root 'zig-out/reports/abi-manifest.json') `
+        -ReportPath (Join-Path $root 'zig-out/reports/abi-signatures.json')
+    if ($LASTEXITCODE -ne 0) { throw 'ABI signature check failed' }
+
     # The example is the consumer's view of the package: it imports the
     # bindings by name, exactly as a dependent project does. Building it here
     # keeps the package's public shape working, not just its internals.

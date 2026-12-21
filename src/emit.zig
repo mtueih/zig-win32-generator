@@ -1687,6 +1687,72 @@ fn collectAbiRecords(arena: std.mem.Allocator, db: *lower.Db) ![]AbiRecord {
     return out.items;
 }
 
+/// One exported function's signature, as the manifest records it.
+const AbiFunction = struct {
+    /// The exported name, which is what a consumer writes.
+    name: []const u8,
+    /// The library the function is exported from.
+    library: []const u8,
+    /// The name the export carries, which can differ from the Zig identifier.
+    import_name: []const u8,
+    /// Architectures this signature applies to.
+    arch: u8,
+    /// The projected calling convention.
+    convention: []const u8,
+    /// The parameter types, in declaration order.
+    parameter_types: []const []const u8,
+    /// The return type.
+    return_type: []const u8,
+    /// The parameter types as the SDK spells them, so the check can compare
+    /// against a C prototype rather than against a Zig type name.
+    c_parameter_types: []const []const u8,
+    /// The return type as the SDK spells it.
+    c_return_type: []const u8,
+};
+
+/// Collect every exported function's signature, for the exhaustive ABI check.
+fn collectAbiFunctions(arena: std.mem.Allocator, db: *lower.Db) ![]AbiFunction {
+    var out: std.ArrayList(AbiFunction) = .empty;
+    for (db.namespaces) |nsi| {
+        const apis_td = nsi.apis_td orelse continue;
+        const mr = db.methodsOf(apis_td);
+        var mi = mr.start;
+        while (mi < mr.limit) : (mi += 1) {
+            const m = db.rowAt(.MethodDef, mi);
+            if ((m.uint("attributes") & METHOD_ATTRIBUTE_PINVOKE_IMPL) == 0) continue;
+            const im_idx = db.impl_map.get(mi) orelse continue;
+            const im = db.rowAt(.ImplMap, im_idx);
+            const module_name = if (db.bundle.globalHandle(im.handle("importScope"))) |sid|
+                db.bundle.row(.ModuleRef, sid).str("name")
+            else
+                "";
+            const sig = m.methodSig("signature");
+            const raw = overrides.implMapCallconv(im.uint("attributes"));
+
+            var params: std.ArrayList([]const u8) = .empty;
+            for (sig.parameter_types) |p| {
+                try params.append(arena, typeSig(db, p));
+            }
+            var c_params: std.ArrayList([]const u8) = .empty;
+            for (sig.parameter_types) |p| {
+                try c_params.append(arena, cTypeSig(db, p));
+            }
+            try out.append(arena, .{
+                .name = m.str("name"),
+                .library = libName(arena, module_name),
+                .import_name = im.str("importName"),
+                .arch = db.archOfMethod(mi),
+                .convention = overrides.callconvFromImplMap(raw),
+                .parameter_types = params.items,
+                .return_type = typeSig(db, sig.return_type),
+                .c_parameter_types = c_params.items,
+                .c_return_type = cTypeSig(db, sig.return_type),
+            });
+        }
+    }
+    return out.items;
+}
+
 /// Write the exhaustive ABI manifest.
 ///
 /// The manifest is JSON: one object listing every record's predicted layout,
@@ -1694,6 +1760,7 @@ fn collectAbiRecords(arena: std.mem.Allocator, db: *lower.Db) ![]AbiRecord {
 /// across metadata releases.
 fn writeAbiManifest(arena: std.mem.Allocator, io: std.Io, path: []const u8, db: *lower.Db) !void {
     const records = try collectAbiRecords(arena, db);
+    const functions = try collectAbiFunctions(arena, db);
     var out: std.ArrayList(u8) = .empty;
     try out.appendSlice(arena, "{\"schema\":\"win32zig-abi-manifest-v1\",\"records\":[");
     for (records, 0..) |r, i| {
@@ -1718,6 +1785,34 @@ fn writeAbiManifest(arena: std.mem.Allocator, io: std.Io, path: []const u8, db: 
             out.print(arena, ",\"offset\":{d}}}", .{f.offset}) catch oom.fail();
         }
         try out.appendSlice(arena, "]}");
+    }
+    try out.appendSlice(arena, "],\"functions\":[");
+    for (functions, 0..) |f, i| {
+        if (i > 0) try out.append(arena, ',');
+        try out.appendSlice(arena, "{\"name\":");
+        try out.appendSlice(arena, jsonString(arena, f.name));
+        try out.appendSlice(arena, ",\"library\":");
+        try out.appendSlice(arena, jsonString(arena, f.library));
+        try out.appendSlice(arena, ",\"importName\":");
+        try out.appendSlice(arena, jsonString(arena, f.import_name));
+        out.print(arena, ",\"arch\":{d}", .{f.arch}) catch oom.fail();
+        try out.appendSlice(arena, ",\"callconv\":");
+        try out.appendSlice(arena, jsonString(arena, f.convention));
+        try out.appendSlice(arena, ",\"parameterTypes\":[");
+        for (f.parameter_types, 0..) |p, pi| {
+            if (pi > 0) try out.append(arena, ',');
+            try out.appendSlice(arena, jsonString(arena, p));
+        }
+        try out.appendSlice(arena, "],\"returnType\":");
+        try out.appendSlice(arena, jsonString(arena, f.return_type));
+        try out.appendSlice(arena, ",\"cParameterTypes\":[");
+        for (f.c_parameter_types, 0..) |p, pi| {
+            if (pi > 0) try out.append(arena, ',');
+            try out.appendSlice(arena, jsonString(arena, p));
+        }
+        try out.appendSlice(arena, "],\"cReturnType\":");
+        try out.appendSlice(arena, jsonString(arena, f.c_return_type));
+        try out.appendSlice(arena, "}");
     }
     try out.appendSlice(arena, "]}\n");
     if (std.mem.lastIndexOfScalar(u8, path, '/')) |slash| try std.Io.Dir.cwd().createDirPath(io, path[0..slash]);
@@ -1771,6 +1866,116 @@ fn typeSig(db: *const lower.Db, t: *const ir.Type) []const u8 {
         .serializedType => |n| n,
         .systemType => "System.Type",
     };
+}
+
+/// Render a type the way the SDK spells it.
+///
+/// The ABI check compares a generated function's signature with the SDK's
+/// own prototype, so the manifest has to state the C spelling rather than
+/// the Zig one. The mapping is the SDK's own typedefs: the metadata's
+/// `Windows.Win32.Foundation.HANDLE` is `HANDLE`, and the primitive types
+/// are the SDK's fixed-width names.
+fn cTypeSig(db: *lower.Db, t: *const ir.Type) []const u8 {
+    const arena = db.arena;
+    return switch (t.*) {
+        .primitive => |p| cPrimText(p.code),
+        .typedef, .typeref, .typespec => blk: {
+            const n = db.bundle.nameOfType(t);
+            // The SDK's typedefs are global, so the short name is the C
+            // spelling. A name the SDK does not declare as a typedef keeps
+            // its namespace, which makes the mismatch visible rather than
+            // silently comparing the wrong type.
+            break :blk cTypeName(arena, n.ns, n.name);
+        },
+        .modified => |m| cTypeSig(db, m.unmodified),
+        .pointer => |p| std.fmt.allocPrint(arena, "{s}*", .{cTypeSig(db, p)}) catch oom.fail(),
+        .byref => |p| std.fmt.allocPrint(arena, "{s}*", .{cTypeSig(db, p)}) catch oom.fail(),
+        .szarray => |p| std.fmt.allocPrint(arena, "{s}*", .{cTypeSig(db, p)}) catch oom.fail(),
+        .pinned => |p| cTypeSig(db, p),
+        .array => |a| std.fmt.allocPrint(arena, "{s}[{d}]", .{ cTypeSig(db, a.element), if (a.sizes.len > 0) a.sizes[0] else 1 }) catch oom.fail(),
+        .genericInst => |g| blk: {
+            var out: std.ArrayList(u8) = .empty;
+            out.appendSlice(arena, cTypeSig(db, g.generic)) catch oom.fail();
+            out.append(arena, '<') catch oom.fail();
+            for (g.arguments, 0..) |a, i| {
+                if (i > 0) out.append(arena, ',') catch oom.fail();
+                out.appendSlice(arena, cTypeSig(db, a)) catch oom.fail();
+            }
+            out.append(arena, '>') catch oom.fail();
+            break :blk out.items;
+        },
+        .genericTypeParam => |i| std.fmt.allocPrint(arena, "T{d}", .{i}) catch oom.fail(),
+        .genericMethodParam => |i| std.fmt.allocPrint(arena, "M{d}", .{i}) catch oom.fail(),
+        .functionPointer => |m| cMethodSigText(db, &m),
+        .serializedType => |n| n,
+        .systemType => "System.Type",
+    };
+}
+
+/// The SDK spelling of a primitive type.
+fn cPrimText(code: u8) []const u8 {
+    const p = std.enums.fromInt(ir.Prim, code) orelse return "void";
+    return switch (p) {
+        .void_ => "void",
+        .boolean => "BOOL",
+        .char => "WCHAR",
+        .i1 => "CHAR",
+        .u1 => "BYTE",
+        .i2 => "SHORT",
+        .u2 => "USHORT",
+        .i4 => "LONG",
+        .u4 => "DWORD",
+        .i8 => "LONGLONG",
+        .u8 => "ULONGLONG",
+        .r4 => "float",
+        .r8 => "double",
+        .intptr => "INT_PTR",
+        .uintptr => "UINT_PTR",
+        .string => "LPCWSTR",
+        .object, .typedref => "void",
+    };
+}
+
+/// The C spelling of a named type.
+fn cTypeName(arena: std.mem.Allocator, ns: []const u8, name: []const u8) []const u8 {
+    // The Foundation namespace holds the SDK's fundamental typedefs, which
+    // every other header reuses under the same short name.
+    const foundation = "Windows.Win32.Foundation";
+    if (std.mem.eql(u8, ns, foundation)) {
+        const known = [_][]const u8{
+            "BOOL",  "BOOLEAN", "CHAR",  "PSTR",   "PWSTR",  "HRESULT", "HANDLE", "HINSTANCE",
+            "HWND",   "COLORREF", "DWORD", "LPSTR",  "LPWSTR", "LPCSTR", "LPCWSTR", "LPVOID",
+            "PVOID",  "UINT",    "ULONG", "LONG",   "INT",    "WCHAR",  "WORD",    "BYTE",
+            "SIZE_T", "FLOAT",  "INT64", "UINT64", "LPARAM", "WPARAM", "LRESULT",
+        };
+        for (known) |k| {
+            if (std.mem.eql(u8, name, k)) return name;
+        }
+    }
+    // A GUID is spelled GUID in every SDK header.
+    if (std.mem.eql(u8, name, "GUID")) return "GUID";
+    // The metadata spells the GUID structure `System.Guid`; the SDK calls it
+    // `GUID`.
+    if (std.mem.eql(u8, ns, "System") and std.mem.eql(u8, name, "Guid")) return "GUID";
+    // Every other record is declared in the SDK under its short name. The
+    // namespace only disambiguates the metadata, not the C header, where a
+    // name is global.
+    if (std.mem.startsWith(u8, ns, "Windows.Win32.")) return name;
+    return std.fmt.allocPrint(arena, "{s}.{s}", .{ ns, name }) catch oom.fail();
+}
+
+/// The C spelling of a method signature.
+fn cMethodSigText(db: *lower.Db, m: *const ir.MethodSig) []const u8 {
+    const arena = db.arena;
+    var out: std.ArrayList(u8) = .empty;
+    out.appendSlice(arena, "fn(") catch oom.fail();
+    for (m.parameter_types, 0..) |p, i| {
+        if (i > 0) out.append(arena, ',') catch oom.fail();
+        out.appendSlice(arena, cTypeSig(db, p)) catch oom.fail();
+    }
+    out.appendSlice(arena, ")->") catch oom.fail();
+    out.appendSlice(arena, cTypeSig(db, m.return_type)) catch oom.fail();
+    return out.items;
 }
 
 fn methodSigText(db: *const lower.Db, m: *const ir.MethodSig) []const u8 {

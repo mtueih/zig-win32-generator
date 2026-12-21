@@ -38,6 +38,17 @@ const reasons = {
     'The record is declared in a header the SDK ships but the public header set does not include, so the comparison uses a different definition.',
 };
 
+function classifySignature(fact) {
+  const expected = String(fact.expected || '');
+  if (/\b(LPCSTR|LPCWSTR)\b/.test(expected) || /\bP(STR|WSTR)\b/.test(expected)) {
+    return 'signature-const';
+  }
+  if (/\b[A-Z][A-Z_0-9]{3,}\b/.test(expected.replace(/\b(DWORD|ULONG|LONG|UINT|INT|BOOL|BYTE|WORD|WCHAR|HANDLE|HWND|LPARAM|WPARAM|LRESULT|VOID|BSTR|HRESULT|GUID|ULONGLONG|LONGLONG|INT64|UINT64|SIZE_T|DWORD_PTR|ULONG_PTR)\b/g, ''))) {
+    return 'signature-enum';
+  }
+  return 'signature-projection';
+}
+
 function classify(fact) {
   const id = fact.id;
   const kind = fact.kind;

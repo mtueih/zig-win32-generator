@@ -345,6 +345,14 @@ foreach ($fact in $typeFacts) {
         }
     }
 }
+
+# Function signatures are checked by tools/Test-AbiSignatures.ps1, which compares
+# them with the SDK on the properties the ABI depends on. The comparison is
+# made here on the exact C type, which is stricter than the ABI: `LONG` and
+# `int` are the same 32-bit signed integer, yet C treats them as different
+# types. That check therefore belongs in the tool that can ask the compiler
+# about the size and the alignment of both spellings.
+
 [void]$lines.Add('')
 [System.IO.File]::WriteAllText($cPath, ($lines -join "`n") + "`n", $Utf8NoBom)
 Write-Log ("generated C assertions: {0} lines" -f $lines.Count)
@@ -376,7 +384,17 @@ try {
         if (-not $lm.Success) { [void]$otherErrors.Add($line); continue }
         $lineNo = [int]$lm.Groups[2].Value
         $msg = $lm.Groups[4].Value
-        $fact = if ($lineToFact.ContainsKey($lineNo)) { $lineToFact[$lineNo] } else { $null }
+        # The compiler names the line of the failing statement. A macro
+        # expansion can shift it, so the fact is taken from the message
+        # when it carries one, and from the line map otherwise.
+        $fact = $null
+        if ($msg -match 'EXH signature ([A-Za-z_][A-Za-z0-9_]*) : (.*)$') {
+            $fact = [pscustomobject]@{ Kind = 'signature'; Id = $Matches[1]; Namespace = $Matches[2] }
+        } else {
+            for ($probe = $lineNo; $probe -ge ($lineNo - 3) -and $probe -ge 1; $probe--) {
+                if ($lineToFact.ContainsKey($probe)) { $fact = $lineToFact[$probe]; break }
+            }
+        }
         if ($msg -match '^static assertion failed') {
             $kind = if ($fact) { $fact.Kind } else { 'unknown' }
             $id = if ($fact) { $fact.Id } else { 'unknown' }
@@ -384,7 +402,8 @@ try {
             if ($allowlist.ContainsKey($akey)) {
                 [void]$gaps.Add([pscustomobject]@{ kind = $kind; id = $id; reason = 'known-divergence'; detail = $allowlist[$akey] })
             } else {
-                [void]$mismatches.Add([pscustomobject]@{ kind = $kind; id = $id; detail = $msg })
+                $expectedTypes = if ($fact) { [string]$fact.Namespace } else { '' }
+                [void]$mismatches.Add([pscustomobject]@{ kind = $kind; id = $id; expected = $expectedTypes; detail = $msg })
             }
             continue
         }
