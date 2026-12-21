@@ -64,9 +64,12 @@ foreach ($file in Get-ChildItem -LiteralPath $workflowDir -Filter '*.yml' -File)
 }
 
 $verify = Get-Content -LiteralPath (Join-Path $workflowDir 'verify.yml') -Raw
+Assert-Condition ($verify -match '(?s)\blint:\s*\r?\n\s+name: lint\b.*?zig fmt --check src/emit.zig test/runtime_test.zig.*?dotnet format exporter/WinmdExporter --verify-no-changes') 'verify workflow must include Zig checks for changed binding-emitter/runtime sources and the exporter C# format check'
 Assert-Condition ($verify -match '(?m)^\s+verify:\s*\r?\n\s+name: verify\s*\r?\n') 'independent required check must have stable job name verify'
 Assert-SelfTestAfterPipeline -Text $verify -Name 'verify'
 Assert-Condition ($verify.Contains('tools/tests/Test-PsTools.ps1') -and $verify.Contains('tools/tests/Invoke-VerifyToolTests.ps1')) 'verify must run both PowerShell test suites'
+Assert-Condition ($verify.Contains('tools/tests/Test-ZigPinUpdate.ps1')) 'verify must test Zig pin dry-run and rollback behavior'
+Assert-Condition ($verify.Contains('tools/tests/Test-PackedFlags.ps1')) 'verify must test the packed Flags helper contract'
 Assert-Condition ($verify.Contains('tools/Invoke-Tests.ps1 -Determinism')) 'verify must run full pipeline/determinism/ABI/runtime suite'
 Assert-Condition ($verify -match "cancel-in-progress:\s*\$\{\{ github.event_name == 'pull_request' \}\}") 'required main checks must not be cancelled by a later push'
 Assert-Condition ($verify.Contains('tools/tests/Test-IrSchema.ps1')) 'verify must run the IR v2 schema test so the schema contract cannot silently rot'

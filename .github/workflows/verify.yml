@@ -14,6 +14,32 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  lint:
+    name: lint
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Read lock
+        id: lock
+        uses: ./.github/actions/read-lock
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: ${{ steps.lock.outputs.dotnet_sdk_version }}
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        with:
+          version: ${{ steps.lock.outputs.zig_version }}
+      - name: Zig fmt check
+        shell: pwsh
+        run: |
+          zig fmt --check src/emit.zig test/runtime_test.zig
+      - name: C# format check
+        shell: pwsh
+        run: |
+          dotnet format exporter/WinmdExporter --verify-no-changes --verbosity quiet
+
   verify:
     name: verify
     runs-on: windows-latest
@@ -51,6 +77,10 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'verification tool tests failed' }
           pwsh -NoProfile -File tools/tests/Test-CiGovernance.ps1
           if ($LASTEXITCODE -ne 0) { throw 'CI governance checks failed' }
+          pwsh -NoProfile -File tools/tests/Test-ZigPinUpdate.ps1
+          if ($LASTEXITCODE -ne 0) { throw 'Zig pin update tests failed' }
+          pwsh -NoProfile -File tools/tests/Test-PackedFlags.ps1
+          if ($LASTEXITCODE -ne 0) { throw 'packed Flags projection tests failed' }
       - name: IR v2 JSON schema tests
         shell: pwsh
         env:
