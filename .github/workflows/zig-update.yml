@@ -88,6 +88,9 @@ jobs:
         run: |
           $lock = Get-Content lock.json -Raw | ConvertFrom-Json
           $lock.zig_version = $env:LATEST_PATCH
+          # This workflow proposes patch upgrades within the current minor
+          # line. Keep package_minimum_zig_version unchanged: the anchor moves
+          # to the verified compiler, while the package floor stays compatible.
           $lock | ConvertTo-Json -Depth 5 | Set-Content lock.json -Encoding utf8NoBOM
       - name: Setup candidate Zig
         if: steps.candidate.outputs.available == 'true'

@@ -12,6 +12,9 @@ outputs:
   zig_version:
     description: Pinned Zig version.
     value: ${{ steps.read.outputs.zig_version }}
+  package_minimum_zig_version:
+    description: Compatibility floor written into the generated package's build.zig.zon.
+    value: ${{ steps.read.outputs.package_minimum_zig_version }}
   dotnet_sdk_version:
     description: Pinned .NET SDK version for the WinmdExporter build.
     value: ${{ steps.read.outputs.dotnet_sdk_version }}
@@ -31,6 +34,7 @@ runs:
         $path = '${{ inputs.lock-file }}'
         $lock = & (Join-Path $PWD 'tools/Get-Lock.ps1') -Path $path
         "zig_version=$($lock.ZigVersion)" >> $env:GITHUB_OUTPUT
+        "package_minimum_zig_version=$($lock.PackageMinimumZigVersion)" >> $env:GITHUB_OUTPUT
         "dotnet_sdk_version=$($lock.DotnetSdkVersion)" >> $env:GITHUB_OUTPUT
         "win32metadata_version=$($lock.Win32metadataVersion)" >> $env:GITHUB_OUTPUT
         "win32metadata_nupkg_sha256=$($lock.Win32metadataNupkgSha256)" >> $env:GITHUB_OUTPUT
